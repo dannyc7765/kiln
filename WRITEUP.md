@@ -159,6 +159,10 @@ from noise:
   peak memory from 1,014 to 582 MB.
 - **int4, naive**: +14.6% perplexity. Too much.
 
+*The naive int4 figure and the variants in the next paragraph are a historical experiment: they ran
+on temporary code that is no longer in the repo, so the current code can't reproduce them. The
+results are kept in `bench/results/int4_variants.json`.*
+
 Here my intuition was wrong, and the measurements showed it. I assumed the problem was the
 quantizer: with 16 levels, one outlier sets the scale and coarsens the other 31 weights. So I
 implemented a least-squares scale search, then an x²-weighted one. Neither helped beyond noise

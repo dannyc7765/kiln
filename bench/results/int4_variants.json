@@ -1,4 +1,5 @@
-{"note": "8 WikiText-2 windows (4088 tokens), mean nll delta vs bf16 (nll 2.9923), paired stderr about 0.011",
+{"historical": "Historical experiment from the M6 int4 recipe search. These rows came from temporary experiment code that is no longer in the repo, so the current code cannot reproduce them, and bench/run_all.sh does not regenerate this file. The shipped recipe's current figures are in perplexity.json.",
+ "note": "8 WikiText-2 windows (4088 tokens), mean nll delta vs bf16 (nll 2.9923), paired stderr about 0.011",
  "rows": [
   {"variant": "absmax scale", "delta_nll": 0.1473, "bytes": 376968960},
   {"variant": "least-squares scale search", "delta_nll": 0.1404, "note": "32 windows"},

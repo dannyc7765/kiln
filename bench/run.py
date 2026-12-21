@@ -8,9 +8,11 @@
 
 Run one engine at a time on an otherwise idle machine: each uses all physical cores.
 Results go to bench/results/<engine>.json.
+bench/run_all.sh runs these and every other benchmark from a clean commit.
 """
 import argparse
 import json
+import os
 import pathlib
 import platform
 import statistics
@@ -27,6 +29,8 @@ LLAMA = ROOT / "baselines" / "llama-b13581"
 GEN = 32
 REPEATS = 3
 THREADS = psutil.cpu_count(logical=False)
+# Paths that benchmark runs write. Keep in step with OUTPUTS in bench/run_all.sh.
+OUTPUTS = ("bench/results", "docs/img", "BENCHMARKS.md")
 # (batch, prompt tokens). Memory only grows down the list, so that the transformers run, which
 # shares one process, reports a meaningful high-water mark for each row.
 GRID = [(1, 32), (1, 128), (1, 512), (2, 128), (4, 128), (8, 128)]
@@ -130,6 +134,24 @@ def bench_transformers():
                             peak_memory(psutil.Process().memory_info()))
 
 
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+
+
+def source_commit() -> str:
+    """The commit these results come from, with -dirty if the source differs from it.
+
+    bench/run_all.sh pins the commit once in KILN_BENCH_COMMIT, so the result files it writes
+    along the way don't mark later results dirty. A change anywhere else still does, and so does
+    HEAD moving away from the pinned commit."""
+    pinned = os.environ.get("KILN_BENCH_COMMIT")
+    if not pinned:
+        return git("describe", "--always", "--dirty")
+    changed = git("status", "--porcelain", "--", ".", *(f":(exclude){p}" for p in OUTPUTS))
+    dirty = bool(changed) or git("rev-parse", "HEAD") != pinned
+    return git("rev-parse", "--short", pinned) + ("-dirty" if dirty else "")
+
+
 ENGINES = {
     "kiln": (bench_kiln, "bf16 weights, f32 arithmetic"),
     "llama.cpp": (bench_llama, "f16 GGUF, build b13581"),
@@ -151,8 +173,7 @@ def main() -> None:
         "cpu": platform.processor(), "os": platform.platform(), "threads": THREADS,
         "ram_free_mb_at_start": psutil.virtual_memory().available // 10**6,
         "cpu_busy_percent_at_start": psutil.cpu_percent(interval=2),
-        "commit": subprocess.run(["git", "describe", "--always", "--dirty"], cwd=ROOT,
-                                 capture_output=True, text=True).stdout.strip(),
+        "commit": source_commit(),
     }
     print(f"{name}: {config}; {env['cpu_busy_percent_at_start']:.0f}% CPU already in use, "
           f"{env['ram_free_mb_at_start']} MB RAM free")

@@ -143,7 +143,9 @@ formats score the same tokens, so the paired difference is much more precise tha
 int8 is lossless within noise. int4 costs 9.7% in perplexity. These figures are not comparable with
 `llama-perplexity`'s, which scores only the second half of each window.
 
-How the int4 recipe was chosen (8 windows, paired stderr about 0.011; `bench/results/int4_variants.json`):
+How the int4 recipe was chosen. *Historical experiment: these variants ran on temporary code that
+is no longer in the repo, so the current code can't reproduce this table, and `bench/run_all.sh`
+doesn't regenerate it.* (8 windows, paired stderr about 0.011; `bench/results/int4_variants.json`):
 
 | int4 variant | Change in mean NLL | File |
 |---|--:|--:|
@@ -252,8 +254,20 @@ a desktop session. The int4 draft is cheaper but accepts fewer tokens, so it is 
 
 ## Reproducing
 
+Fetch the models, baselines and eval set once, then rerun everything from a clean commit:
+
 ```sh
-python scripts/fetch_model.py && python scripts/fetch_baselines.py
+python scripts/fetch_model.py && python scripts/fetch_model.py qwen2.5-1.5b
+python scripts/fetch_baselines.py && python scripts/fetch_baselines.py q8_0 q4_0
+python scripts/fetch_wikitext.py
+bench/run_all.sh            # about 25 minutes; bench/run_all.sh --resume after a failure
+```
+
+The script refuses to start with a dirty working tree, stamps every result with the one commit it
+started from (in `bench/results/run_all.json` and each engine's `env.commit`), prints the CPU load
+and free RAM first, and keeps its log in `~/kiln-bench/`. The individual steps:
+
+```sh
 python bench/run.py kiln          # one engine at a time
 python bench/run.py llama.cpp
 python bench/run.py transformers
