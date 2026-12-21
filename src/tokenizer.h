@@ -1,5 +1,6 @@
 // Byte-level BPE tokenizer loaded from a Hugging Face tokenizer.json.
 #pragma once
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <unordered_map>
