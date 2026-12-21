@@ -1,21 +1,96 @@
 # kiln
 
-A from-scratch LLM inference engine in C++20: no ML framework, no BLAS, no tokenizer library.
+**An LLM inference engine written from scratch in C++20 (no ML framework, BLAS or tokenizer library)
+that matches Hugging Face transformers token for token and keeps pace with llama.cpp on a laptop CPU.**
 
-**Status: milestone 9 of 9.** Weight loading and greedy generation with a KV cache, checked token for
-token against Hugging Face transformers. The cache makes a 128-token completion 8.0x faster
-(`python bench/kv_cache.py`) without changing a bit of the logits. 
+![Decode throughput by batch size: kiln 125 tok/s, llama.cpp 127, transformers 17 at batch 8](docs/img/decode_throughput.png)
 
-![Decode throughput](docs/img/decode_throughput.png)
+Qwen2.5-0.5B on a Ryzen 7 5825U laptop. At equal 16-bit precision kiln is level with llama.cpp and
+7x faster than transformers at batch 8. llama.cpp is faster at 4-bit; [BENCHMARKS.md](BENCHMARKS.md)
+has every number, including that one.
 
-Level with llama.cpp at 16-bit precision, and ahead of transformers; [BENCHMARKS.md](BENCHMARKS.md) has
-the method and the caveats.
+## What's inside
 
-See
-[DECISIONS.md](DECISIONS.md) for the reasoning behind the design.
+| | What | Measured |
+|---|---|---|
+| **Correctness** | Greedy output identical to transformers; kernels bit-identical across batch shapes | max logit error 2e-4; 0 differences in 5,000 fuzzed tokenizations |
+| **KV cache** | Contiguous and paged caches behind one interface | 8.0x faster at 128 tokens |
+| **Paged KV cache** | PagedAttention-style 16-token blocks, refcounted, copy-on-write | 2.2x more concurrent sequences in the same memory |
+| **Continuous batching** | Chunked prefill, decode priority, preemption by recompute | 1.35x throughput, 2.4x lower median TTFT than static batching |
+| **Quantization** | Weight-only int8/int4 in groups of 32, offline conversion | int8 lossless; int4 +9.7% perplexity at 45% of the memory |
+| **Fused attention** | Single pass, online softmax, grouped-query heads share K/V reads | 2.2-2.6x faster kernel; 21% faster end to end at 2k context |
+| **Server** | OpenAI-compatible, SSE streaming, cancel on disconnect, metrics | 99 tok/s across 16 concurrent streams, 0 errors |
+| **Speculative decoding** | 0.5B draft for 1.5B target; exactly the target's greedy output | 1.12x (honest about why not more) |
+| **Tokenizer, JSON, safetensors, HTTP** | All written here | |
+
+About 3,500 lines of C++ in [src/](src/), checked by C++ unit tests and Python tests that compare
+against the reference implementation.
+
+## Quickstart
 
 ```sh
-python scripts/fetch_model.py
-cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ && cmake --build build
-./build/kiln generate --chat --prompt "Why is the sky blue?"
+python scripts/fetch_model.py                     # Qwen2.5-0.5B-Instruct, 1 GB
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+./build/kiln serve                                # OpenAI API on http://127.0.0.1:8000
 ```
+
+```sh
+curl -N http://127.0.0.1:8000/v1/chat/completions -d '{"messages":[{"role":"user","content":"Why is the sky blue?"}],"stream":true}'
+./build/kiln generate --chat --prompt "Why is the sky blue?"       # or straight from the CLI
+```
+
+Any OpenAI client works by pointing `base_url` at `http://127.0.0.1:8000/v1`. On Windows,
+[scripts/env.sh](scripts/env.sh) sets up the LLVM-MinGW toolchain this was developed with.
+
+## Demo
+
+![Demo: the server streaming a chat completion, a load test with 8 concurrent clients, and int4 generation](docs/demo.gif)
+
+Recorded from real runs by [scripts/demo.py](scripts/demo.py) (idle time compressed); the raw
+recording is [docs/demo.cast](docs/demo.cast).
+
+## Architecture
+
+```mermaid
+flowchart LR
+  C[HTTP clients] -->|"POST /v1/chat/completions"| S["server.cpp<br/>thread per connection<br/>tokenize, stop strings, SSE"]
+  S -->|command queue| E["engine.cpp<br/>continuous batching scheduler"]
+  E -->|token channel| S
+  E -->|"segments: (tokens, cache)"| M["model.cpp<br/>Llama / Qwen2 forward pass"]
+  E <-->|"reserve, preempt"| P["kv_cache.cpp<br/>block pool, paged caches"]
+  M --> K["kernels.cpp<br/>AVX2 matmul tiles, bf16/int8/int4<br/>fused attention"]
+  M -->|reads K/V by runs| P
+  K --> W[("mmapped weights<br/>safetensors")]
+  M --> T["threadpool.cpp"]
+```
+
+One engine thread owns the scheduler. Each step it admits waiting requests if KV blocks allow,
+guarantees room for every running sequence (preempting the newest if not), and runs **one forward
+pass** over a flat list of tokens: one per decoding sequence plus chunks of new prompts. There is no
+padding, because only attention needs to know which sequence a token belongs to.
+
+The key design choice: every matmul output is computed by the same sequence of floating-point
+operations regardless of batch size, tiling or thread count. A token's logits are therefore the same
+bits alone, in a prompt or in a batch of 16. The tests use that to compare cached with uncached,
+paged with contiguous, batched with sequential, preempted with uninterrupted and speculative with
+greedy, all with `==`. [WRITEUP.md](WRITEUP.md) explains why this matters, and the design decisions
+are in [DECISIONS.md](DECISIONS.md).
+
+## Testing
+
+```sh
+./build/unit_tests                  # kernels, allocator, parser, thread pool: no model needed
+python -m pytest -k smollm2         # vs transformers, tokenizer fuzzing, server over real sockets
+python -m pytest -k qwen            # the same for Qwen2.5-0.5B
+```
+
+[CI](.github/workflows/ci.yml) builds AVX2, scalar and sanitizer configurations and runs the
+transformers comparison with SmolLM2-135M on every push.
+
+## Docs
+
+- [BENCHMARKS.md](BENCHMARKS.md): methodology, all charts, and where the baselines win
+- [WRITEUP.md](WRITEUP.md): how it was built and what each optimization bought
+- [DECISIONS.md](DECISIONS.md): the reasoning behind the design
+
+Models: Qwen2.5 and SmolLM2 (Apache 2.0). The engine is MIT licensed ([LICENSE](LICENSE)).

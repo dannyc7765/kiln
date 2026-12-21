@@ -1,5 +1,8 @@
 # Benchmarks
 
+Every number here was produced by a script in [bench/](bench/), whose raw output is in
+[bench/results/](bench/results/). The **Reproducing** section at the end lists the commands.
+
 ## Setup
 
 | | |
