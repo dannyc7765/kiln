@@ -224,6 +224,29 @@ arriving: each pass carries up to 128 prompt tokens alongside the decodes. That 
 the inter-token p99. A pass with a full prompt chunk takes about 0.5 s, and every stream in it waits.
 A smaller `step_tokens` would trade time to first token for steadier streams.
 
+## Speculative decoding
+
+`python bench/speculative.py`: target Qwen2.5-1.5B-Instruct at int8, draft Qwen2.5-0.5B-Instruct, greedy,
+two chat prompts with 96 output tokens each. Decode time only (prefill is excluded); one run per
+configuration. Every configuration produced exactly the target's own greedy tokens, which the script
+asserts.
+
+| Draft | Draft tokens accepted | Decode tok/s | vs no draft |
+|---|--:|--:|--:|
+| none | | 13.8 | 1.00x |
+| 0.5B int8, k = 2 | 67% | **15.5** | **1.12x** |
+| 0.5B int8, k = 4 | 55% | 13.4 | 0.97x |
+| 0.5B int8, k = 6 | 46% | 11.0 | 0.80x |
+| 0.5B int4, k = 4 | 58% | 14.7 | 1.06x |
+
+The gain is small, and the arithmetic predicts that. On this CPU decode time scales with weight
+bytes, so a 0.5B draft step costs about c = 0.36 of a 1.5B target step (26 ms against 72 ms). With
+per-token acceptance a, a round yields (1 - a^(k+1)) / (1 - a) tokens at a cost of k·c + 1 target
+steps: about 2.1 / 1.72 = 1.2x for k = 2 and a = 0.67. Longer drafts lose because acceptance falls
+while their cost rises linearly. Speculation pays when the draft is far cheaper than the target, for
+example 0.5B drafting for 7B (c below 0.1), which would not fit in this machine's free memory beside
+a desktop session. The int4 draft is cheaper but accepts fewer tokens, so it is not faster here.
+
 ## Reproducing
 
 ```sh
@@ -241,5 +264,6 @@ python scripts/fetch_baselines.py q8_0 q4_0 && python scripts/fetch_wikitext.py
 python bench/perplexity.py
 ./build/bench_attention && python bench/fused_attention.py
 ./build/kiln serve & python scripts/loadtest.py --out bench/results/loadtest.json
+./build/kiln quantize --model models/qwen2.5-1.5b --bits 8 && python bench/speculative.py
 for e in kiln-int8 kiln-int4 llama.cpp-q8_0 llama.cpp-q4_0; do python bench/run.py $e; done
 ```

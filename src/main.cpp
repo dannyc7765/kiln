@@ -15,6 +15,7 @@
 #include "engine.h"
 #include "json.h"
 #include "server.h"
+#include "speculative.h"
 #include "model.h"
 #include "tokenizer.h"
 #include "unicode.h"
@@ -39,6 +40,8 @@ static const char* kUsage = R"(usage: kiln <command> [options]
       --chat                         wrap --prompt in the ChatML template
       --n N                          tokens to generate (default 64)
       --no-cache                     recompute the whole sequence for every token
+      --draft DIR [--draft-quant int8|int4] [--k K]
+                                     speculative decoding with a smaller model (greedy)
       --ignore-eos                   keep going past end-of-sequence
       --json                         print ids and the time of each token instead of text
   logits     write logits for every input position as raw little-endian f32
@@ -77,7 +80,7 @@ struct Args {
 
 static Args parse_args(int argc, char** argv) {
   const std::vector<std::string> flags = {"chat", "ignore-eos", "json", "no-cache", "paged", "unfused"};
-  const std::vector<std::string> values = {"prompt", "ids", "n", "out", "chunk", "batch", "prompt-len", "repeat", "bits", "file", "windows", "quant", "host", "port", "max-batch", "kv-mb", "model", "threads"};
+  const std::vector<std::string> values = {"prompt", "ids", "n", "out", "chunk", "batch", "prompt-len", "repeat", "bits", "file", "windows", "quant", "draft", "draft-quant", "k", "host", "port", "max-batch", "kv-mb", "model", "threads"};
   Args a;
   for (int i = 2; i < argc; ++i) {
     std::string k = argv[i];
@@ -248,6 +251,44 @@ static int cmd_batch(Model& model) {
   return 0;
 }
 
+static int cmd_speculative(const Args& a, const Tokenizer& tok, Model& target,
+                           const std::vector<int>& prompt) {
+  ThreadPool& pool = target.pool();
+  const std::string dq = a.str("draft-quant", "");
+  Model draft(a.str("draft", ""), pool, dq.empty() ? "model.safetensors" : "model." + dq + ".safetensors");
+  draft.set_fused_attention(!a.has("unfused"));
+  SpecOptions o;
+  o.k = size_t(std::max(1, a.num("k", 4)));
+  o.max_new = size_t(std::max(1, a.num("n", 64)));
+  o.ignore_eos = a.has("ignore-eos");
+  const auto start = Clock::now();
+  SpecStats stats;
+  std::vector<double> at;
+  std::string pending;
+  const std::vector<int> out = speculative_generate(target, draft, prompt, o, &stats, [&](int t) {
+    at.push_back(seconds_since(start));
+    if (a.has("json")) return;
+    pending += tok.decode(t, true);
+    const size_t ready = complete_utf8_prefix(pending);
+    std::fwrite(pending.data(), 1, ready, stdout);
+    std::fflush(stdout);
+    pending.erase(0, ready);
+  });
+  const double total = seconds_since(start);
+  if (a.has("json")) {
+    std::printf("{\"ids\":%s,\"total_s\":%.6f,\"rounds\":%zu,\"drafted\":%zu,\"accepted\":%zu,\"at_s\":[",
+                ids_json(out).c_str(), total, stats.rounds, stats.drafted, stats.accepted);
+    for (size_t i = 0; i < at.size(); ++i) std::printf("%s%.6f", i ? "," : "", at[i]);
+    std::printf("]}\n");
+  } else {
+    std::fwrite(pending.data(), 1, pending.size(), stdout);
+    std::fprintf(stderr, "\n[%zu tokens in %.2f s, %.1f tok/s; %zu of %zu drafted tokens accepted, %.2f tokens per target pass]\n",
+                 out.size(), total, double(out.size()) / total, stats.accepted, stats.drafted,
+                 double(out.size()) / double(std::max<size_t>(1, stats.rounds)));
+  }
+  return 0;
+}
+
 static int cmd_generate(const Args& a, const std::string& dir, Model& model) {
   Tokenizer tok(dir + "/tokenizer.json");
   std::vector<int> ids;
@@ -263,6 +304,7 @@ static int cmd_generate(const Args& a, const std::string& dir, Model& model) {
   std::vector<int> out;
   std::string pending;
   std::vector<double> at;  // seconds from the start to each token
+  if (a.has("draft")) return cmd_speculative(a, tok, model, ids);
   const int n = std::max(0, a.num("n", 64));
   const bool cached = !a.has("no-cache");
   ContiguousCache kv(model.config(), ids.size() + size_t(n));

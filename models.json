@@ -10,6 +10,12 @@
       "repo": "HuggingFaceTB/SmolLM2-135M-Instruct",
       "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
       "license": "apache-2.0"
+    },
+    "qwen2.5-1.5b": {
+      "repo": "Qwen/Qwen2.5-1.5B-Instruct",
+      "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "license": "apache-2.0",
+      "note": "speculative decoding target; too large for the HF parity tests"
     }
   }
 }

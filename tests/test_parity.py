@@ -83,6 +83,25 @@ def test_perplexity_matches_reference(kiln, model_dir, ref, tmp_path):
     assert abs(out["nll"] - want) < 1e-4
 
 
+@pytest.mark.parametrize("draft", ["self", "int4"])
+def test_speculative_equals_greedy(kiln, model_dir, ref, draft):
+    """A draft can change the speed, never the output. The model drafting for itself must
+    accept everything; its int4 copy disagrees sometimes and must still change nothing."""
+    if draft == "int4" and not (model_dir / "model.int4.safetensors").exists():
+        kiln("quantize", "--model", model_dir, "--bits", 4)
+    flags = ["--draft-quant", "int4"] if draft == "int4" else []
+    for prompt in ("code", "chat"):
+        for k in (1, 4):
+            out = json.loads(kiln("generate", "--model", model_dir, "--ids", csv(ref[prompt]["ids"]),
+                                  "--n", 40, "--ignore-eos", "--json", "--draft", model_dir,
+                                  "--k", k, *flags))
+            assert out["ids"] == ref[prompt]["greedy"][:40].tolist(), (prompt, k)
+            if draft == "self":
+                assert out["accepted"] == out["drafted"]
+            else:
+                assert 0 < out["accepted"] < out["drafted"]
+
+
 def test_cached_generation_matches_uncached(kiln, model_dir, ref):
     args = ("generate", "--model", model_dir, "--ids", csv(ref["code"]["ids"]), "--n", N_NEW,
             "--ignore-eos", "--json")

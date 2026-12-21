@@ -29,6 +29,7 @@ class Model {
 
   const ModelConfig& config() const { return cfg_; }
   void set_fused_attention(bool on) { fused_attention_ = on; }
+  ThreadPool& pool() { return pool_; }
 
   // Runs every segment in one pass. Segments may differ in length and in cache size, and
   // are not padded: the matmuls see one flat list of tokens, and only attention knows

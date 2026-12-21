@@ -1,0 +1,34 @@
+{
+ "n": 96,
+ "prompts": {
+  "code": "Write a Python function that checks whether a string is a palindrome, with a docstring.",
+  "prose": "Explain how a refrigerator works to a ten-year-old."
+ },
+ "rows": [
+  {
+   "config": "no draft",
+   "tok_s": 13.805362409654803,
+   "acceptance": null
+  },
+  {
+   "config": "0.5B int4, k=4",
+   "tok_s": 14.697833810045967,
+   "acceptance": 0.5775862068965517
+  },
+  {
+   "config": "0.5B int8, k=2",
+   "tok_s": 15.48773990509113,
+   "acceptance": 0.6707317073170732
+  },
+  {
+   "config": "0.5B int8, k=4",
+   "tok_s": 13.370818540399222,
+   "acceptance": 0.55
+  },
+  {
+   "config": "0.5B int8, k=6",
+   "tok_s": 11.03738845629749,
+   "acceptance": 0.4551282051282051
+  }
+ ]
+}

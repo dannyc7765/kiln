@@ -11,7 +11,8 @@ REGISTRY = json.loads((ROOT / "models.json").read_text())["models"]
 
 def pytest_generate_tests(metafunc):
     if "model" in metafunc.fixturenames:
-        metafunc.parametrize("model", list(REGISTRY), scope="session")
+        tested = [m for m, spec in REGISTRY.items() if "note" not in spec]
+        metafunc.parametrize("model", tested, scope="session")
 
 
 @pytest.fixture(scope="session")

@@ -118,6 +118,15 @@ request, freeing its KV blocks at the next step (tested). Only the chat template
 tokens: text in a `prompt` or a message is encoded with special-token parsing off, so a user cannot
 inject `<|im_start|>`.
 
+## Speculative decoding: greedy only, exact by construction
+
+The verification pass computes each drafted position with exactly the bits a single-token step would
+produce (the batching invariant). A draft token is therefore accepted only if plain greedy decoding
+would have produced it, and the test asserts identical output with any draft, including an int4 copy
+of the target that disagrees with it 40% of the time. Rejection-sampling speculation for temperature
+> 0 is not implemented. Rejected cache entries are rolled back with `truncate`, which only moves the
+end marker, since they will be overwritten.
+
 ## KV cache in f32
 
 Keys and values are stored in f32, which keeps cached and uncached results bit-identical. For Qwen

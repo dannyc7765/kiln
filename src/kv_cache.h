@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 #include "config.h"
@@ -21,6 +22,11 @@ class KVCache {
 
   size_t size() const { return size_; }
   void advance(size_t n) { size_ += n; }
+  // Forgets tokens from position n on; their slots are overwritten by later tokens.
+  virtual void truncate(size_t n) {
+    if (n > size_) throw std::runtime_error("kv cache: truncate past end");
+    size_ = n;
+  }
 
  protected:
   size_t size_ = 0;
@@ -34,7 +40,7 @@ class ContiguousCache final : public KVCache {
   float* value(size_t l, size_t h, size_t pos) override { return &v_[offset(l, h, pos)]; }
   size_t run(size_t pos) const override { return capacity_ - pos; }
   size_t capacity() const override { return capacity_; }
-  void clear() { size_ = 0; }
+  void clear() { truncate(0); }
 
  private:
   size_t offset(size_t l, size_t h, size_t pos) const {
@@ -88,7 +94,7 @@ class PagedCache final : public KVCache {
   bool reserve(size_t n);
   // A second sequence with the same tokens so far, sharing every block.
   PagedCache fork() const;
-  void truncate(size_t n);  // drops tokens from the end and frees unused blocks
+  void truncate(size_t n) override;  // also frees blocks no longer needed
   void clear() { truncate(0); }
 
   float* key(size_t l, size_t h, size_t pos) override { return at(l * 2, h, pos); }

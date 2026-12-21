@@ -13,7 +13,7 @@ option(KILN_SANITIZE "Address and undefined-behaviour sanitizers" OFF)
 find_package(Threads REQUIRED)
 add_library(kilncore STATIC
   src/engine.cpp src/json.cpp src/kernels.cpp src/kv_cache.cpp src/model.cpp src/safetensors.cpp src/server.cpp
-  src/threadpool.cpp src/tokenizer.cpp src/unicode.cpp)
+  src/speculative.cpp src/threadpool.cpp src/tokenizer.cpp src/unicode.cpp)
 target_include_directories(kilncore PUBLIC src)
 target_link_libraries(kilncore PUBLIC Threads::Threads)
 target_compile_options(kilncore PUBLIC -Wall -Wextra)
