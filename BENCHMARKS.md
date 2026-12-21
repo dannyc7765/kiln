@@ -1,0 +1,89 @@
+# Benchmarks
+
+## Setup
+
+| | |
+|---|---|
+| Machine | Dell Inspiron 16 5625, Ryzen 7 5825U (Zen 3, 8 cores, AVX2), 16 GB dual-channel DDR4-3200 |
+| OS | Windows 11, Balanced power plan, on mains power |
+| Model | Qwen2.5-0.5B-Instruct |
+| kiln | clang 23, `-O3 -mavx2 -mfma`; bf16 weights, f32 arithmetic and KV cache |
+| llama.cpp | official CPU build b13581, official f16 GGUF, f16 KV cache, `llama-batched-bench` |
+| transformers | f32, PyTorch CPU build |
+
+All engines use 8 threads. Each cell is 3 repeats of a prefill followed by 32 decode steps, after a
+warm-up. Tables show medians. TTFT is the prefill time of the whole batch. Step percentiles pool the
+96 decode steps, so p99 is close to the maximum. `llama-batched-bench` reports only totals, so it has
+no step percentiles. Peak memory is the process working set and includes mapped weights.
+
+**These are laptop numbers with a desktop session open.** Before each run 9 to 19% of the CPU was
+already busy, and engines ran one after another rather than interleaved. Read gaps under about 15%
+as a tie.
+
+## Results
+
+![Decode throughput by batch size](docs/img/decode_throughput.png)
+![Time to first token by prompt length](docs/img/ttft.png)
+![Peak memory by batch size](docs/img/memory.png)
+
+<!-- table:begin -->
+| Batch | Prompt | Engine | TTFT ms | Prefill tok/s | Decode tok/s (min to max) | Step p50 / p99 ms | Peak MB |
+|--:|--:|---|--:|--:|--:|--:|--:|
+| 1 | 32 | kiln | 151 | 212 | 20.0 (19.6 to 20.3) | 50 / 64 | 1,006 |
+| 1 | 32 | llama.cpp | 148 | 217 | 21.7 (20.5 to 23.7) | not reported | 1,076 |
+| 1 | 32 | transformers | 326 | 98 | 5.9 (5.4 to 6.3) | 166 / 243 | 2,419 |
+| 1 | 128 | kiln | 509 | 251 | 21.7 (17.3 to 21.7) | 47 / 81 | 1,014 |
+| 1 | 128 | llama.cpp | 527 | 243 | 19.8 (19.7 to 23.5) | not reported | 1,085 |
+| 1 | 128 | transformers | 635 | 202 | 6.4 (5.8 to 6.6) | 155 / 236 | 2,419 |
+| 1 | 512 | kiln | 2,073 | 247 | 24.6 (24.5 to 25.5) | 39 / 53 | 1,046 |
+| 1 | 512 | llama.cpp | 2,156 | 237 | 18.5 (18.3 to 19.8) | not reported | 1,124 |
+| 1 | 512 | transformers | 2,353 | 218 | 6.3 (5.1 to 7.1) | 160 / 252 | 2,479 |
+| 2 | 128 | kiln | 1,061 | 241 | 36.6 (34.0 to 42.0) | 53 / 77 | 1,026 |
+| 2 | 128 | llama.cpp | 967 | 265 | 47.3 (44.9 to 47.7) | not reported | 1,100 |
+| 2 | 128 | transformers | 1,029 | 249 | 19.9 (19.9 to 20.1) | 99 / 122 | 2,479 |
+| 4 | 128 | kiln | 1,872 | 273 | 88.2 (85.0 to 91.6) | 44 / 59 | 1,050 |
+| 4 | 128 | llama.cpp | 1,958 | 262 | 83.2 (71.2 to 97.8) | not reported | 1,131 |
+| 4 | 128 | transformers | 2,070 | 247 | 15.7 (15.5 to 15.7) | 253 / 310 | 2,479 |
+| 8 | 128 | kiln | 4,002 | 256 | 124.9 (120.5 to 125.2) | 63 / 85 | 1,098 |
+| 8 | 128 | llama.cpp | 4,128 | 248 | 127.1 (121.9 to 147.9) | not reported | 1,155 |
+| 8 | 128 | transformers | 4,013 | 255 | 17.2 (16.9 to 18.5) | 453 / 558 | 2,561 |
+<!-- table:end -->
+
+## Reading the results
+
+- **Against llama.cpp it is a tie at equal precision.** Each engine wins some cells. Both read
+  16-bit weights and widen them in AVX2 kernels, so both hit the same memory limit. Two decode
+  gaps exceed the noise: llama.cpp is 29% faster at batch 2, and kiln is 33% faster after a 512-token
+  prompt. llama.cpp's larger advantage is not in this table: it ships quantized formats,
+  which kiln does not have yet, and those read far fewer bytes per token.
+- **Batching is nearly free until arithmetic catches up.** At batch 1 a decode step streams about
+  1 GB of weights to produce one token. At batch 8 the same stream serves eight, and throughput
+  rises about sixfold while the median step grows by about a third.
+- **transformers matches on large prefills and trails on decode.** It is level from 256 prompt tokens
+  up, and about half as fast at 32, where fixed overhead shows. Prefill is a large matrix multiply, which
+  PyTorch's backend does well. In decode it reads f32 weights, twice the bytes, and pays framework
+  overhead on each step. Its batch-2 result is faster than its batch-4 and batch-8 results; I have
+  not established why.
+- **Memory:** kiln and llama.cpp are both dominated by the 1 GB of weights. The transformers figure
+  is a high-water mark over a shared process and includes f32 weights.
+
+## KV cache
+
+`python bench/kv_cache.py`, 16-token prompt:
+
+| New tokens | Cached | Recomputed | Speedup |
+|--:|--:|--:|--:|
+| 16 | 0.82 s | 1.75 s | 2.1x |
+| 32 | 1.44 s | 4.39 s | 3.0x |
+| 64 | 2.62 s | 13.23 s | 5.0x |
+| 128 | 5.02 s | 40.38 s | 8.0x |
+
+## Reproducing
+
+```sh
+python scripts/fetch_model.py && python scripts/fetch_baselines.py
+python bench/run.py kiln          # one engine at a time
+python bench/run.py llama.cpp
+python bench/run.py transformers
+python bench/charts.py
+```

@@ -1,0 +1,95 @@
+{
+ "engine": "llama.cpp",
+ "config": "f16 GGUF, build b13581",
+ "model": "qwen2.5-0.5b",
+ "gen": 32,
+ "repeats": 3,
+ "env": {
+  "cpu": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+  "os": "Windows-11-10.0.26300-SP0",
+  "threads": 8,
+  "ram_free_mb_at_start": 2963,
+  "cpu_busy_percent_at_start": 14.3,
+  "commit": "6b93bde-dirty"
+ },
+ "rows": [
+  {
+   "batch": 1,
+   "prompt": 32,
+   "ttft_ms": 147.534,
+   "prefill_tok_s": 216.89915544891346,
+   "decode_tok_s": 21.669881032353132,
+   "decode_tok_s_all": [
+    23.686982448686223,
+    20.531430411924653,
+    21.669881032353132
+   ],
+   "peak_mb": 1075.769344
+  },
+  {
+   "batch": 1,
+   "prompt": 128,
+   "ttft_ms": 526.593,
+   "prefill_tok_s": 243.0719739912988,
+   "decode_tok_s": 19.821335437698444,
+   "decode_tok_s_all": [
+    23.474901662169753,
+    19.6612248082877,
+    19.821335437698444
+   ],
+   "peak_mb": 1085.054976
+  },
+  {
+   "batch": 1,
+   "prompt": 512,
+   "ttft_ms": 2156.31,
+   "prefill_tok_s": 237.4426682619846,
+   "decode_tok_s": 18.525369045613512,
+   "decode_tok_s_all": [
+    18.318174090202124,
+    18.525369045613512,
+    19.758794515946583
+   ],
+   "peak_mb": 1124.31104
+  },
+  {
+   "batch": 2,
+   "prompt": 128,
+   "ttft_ms": 966.68,
+   "prefill_tok_s": 264.8239334629867,
+   "decode_tok_s": 47.28048557058681,
+   "decode_tok_s_all": [
+    44.90651375998731,
+    47.740886339392944,
+    47.28048557058681
+   ],
+   "peak_mb": 1100.30848
+  },
+  {
+   "batch": 4,
+   "prompt": 128,
+   "ttft_ms": 1957.771,
+   "prefill_tok_s": 261.5219042472281,
+   "decode_tok_s": 83.2444525376551,
+   "decode_tok_s_all": [
+    97.76253632680182,
+    83.2444525376551,
+    71.23339510604315
+   ],
+   "peak_mb": 1130.76224
+  },
+  {
+   "batch": 8,
+   "prompt": 128,
+   "ttft_ms": 4128.365,
+   "prefill_tok_s": 248.04008366508293,
+   "decode_tok_s": 127.0610190690795,
+   "decode_tok_s_all": [
+    127.0610190690795,
+    121.9161988053165,
+    147.87054857663045
+   ],
+   "peak_mb": 1154.772992
+  }
+ ]
+}

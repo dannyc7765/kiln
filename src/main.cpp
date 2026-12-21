@@ -39,6 +39,8 @@ static const char* kUsage = R"(usage: kiln <command> [options]
   logits     write logits for every input position as raw little-endian f32
       --ids 1,2,3  --out FILE
       --chunk N                      feed the input N tokens at a time through the KV cache
+  bench      time one prefill and N decode steps for a batch of equal-length prompts
+      --batch B  --prompt-len P  --n N  --repeat R
   tokenize   JSON array of strings on stdin -> JSON array of {ids, text}
 
   common:  --model DIR (default models/qwen2.5-0.5b)   --threads N
@@ -58,7 +60,7 @@ struct Args {
 
 static Args parse_args(int argc, char** argv) {
   const std::vector<std::string> flags = {"chat", "ignore-eos", "json", "no-cache"};
-  const std::vector<std::string> values = {"prompt", "ids", "n", "out", "chunk", "model", "threads"};
+  const std::vector<std::string> values = {"prompt", "ids", "n", "out", "chunk", "batch", "prompt-len", "repeat", "model", "threads"};
   Args a;
   for (int i = 2; i < argc; ++i) {
     std::string k = argv[i];
@@ -118,6 +120,39 @@ static int cmd_logits(const Args& a, Model& model) {
   return 0;
 }
 
+// Prints one JSON line per repeat: prefill time, then the time of each decode step.
+static int cmd_bench(const Args& a, Model& model) {
+  const size_t batch = size_t(std::max(1, a.num("batch", 1)));
+  const size_t prompt = size_t(std::max(1, a.num("prompt-len", 128)));
+  const int n = std::max(1, a.num("n", 64)), vocab = int(model.config().vocab_size);
+  for (int r = -1; r < a.num("repeat", 3); ++r) {  // round -1 warms up and is not reported
+    std::vector<std::vector<int>> seq(batch);
+    std::vector<KVCache> kv;
+    std::vector<Segment> segs;
+    for (size_t b = 0; b < batch; ++b) {
+      for (size_t i = 0; i < prompt; ++i) seq[b].push_back(int(1000 + (b * 7919 + i * 31) % 10000));
+      kv.emplace_back(model.config(), prompt + size_t(n));
+    }
+    std::vector<double> took;
+    const int steps = r < 0 ? 2 : n;
+    for (int i = 0; i < steps; ++i) {
+      segs.clear();
+      for (size_t b = 0; b < batch; ++b)
+        segs.push_back({&seq[b][kv[b].size()], seq[b].size() - kv[b].size(), &kv[b]});
+      const auto start = Clock::now();
+      const float* logits = model.forward(segs);
+      for (size_t b = 0; b < batch; ++b) seq[b].push_back(argmax(logits + b * vocab, vocab));
+      took.push_back(seconds_since(start));
+    }
+    if (r < 0) continue;
+    std::printf("{\"prefill_s\":%.6f,\"steps_s\":[", took[0]);
+    for (size_t i = 1; i < took.size(); ++i) std::printf("%s%.6f", i > 1 ? "," : "", took[i]);
+    std::printf("]}\n");
+    std::fflush(stdout);
+  }
+  return 0;
+}
+
 static int cmd_generate(const Args& a, const std::string& dir, Model& model) {
   Tokenizer tok(dir + "/tokenizer.json");
   std::vector<int> ids;
@@ -174,7 +209,7 @@ int main(int argc, char** argv) {
   SetConsoleOutputCP(CP_UTF8);
 #endif
   const std::string cmd = argc > 1 ? argv[1] : "";
-  if (cmd != "generate" && cmd != "logits" && cmd != "tokenize") {
+  if (cmd != "generate" && cmd != "logits" && cmd != "tokenize" && cmd != "bench") {
     std::fputs(kUsage, stderr);
     return cmd == "--help" || cmd == "help" ? 0 : 2;
   }
@@ -184,6 +219,7 @@ int main(int argc, char** argv) {
     if (cmd == "tokenize") return cmd_tokenize(dir);
     ThreadPool pool(a.num("threads", ThreadPool::default_threads()));
     Model model(dir, pool);
+    if (cmd == "bench") return cmd_bench(a, model);
     return cmd == "logits" ? cmd_logits(a, model) : cmd_generate(a, dir, model);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "error: %s\n", e.what());
