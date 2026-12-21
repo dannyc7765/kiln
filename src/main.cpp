@@ -43,8 +43,9 @@ static const char* kUsage = R"(usage: kiln <command> [options]
       --ids 1,2,3  --out FILE
       --chunk N                      feed the input N tokens at a time through the KV cache
       --paged                        use the paged cache
+      --unfused                      use the unfused attention kernel
   bench      time one prefill and N decode steps for a batch of equal-length prompts
-      --batch B  --prompt-len P  --n N  --repeat R  --paged
+      --batch B  --prompt-len P  --n N  --repeat R  --paged  --unfused
   batch      run requests through the scheduler; JSON on stdin:
       {"requests":[{"ids":[1,2],"max_new":8}],"max_batch":4,"step_tokens":64,"kv_blocks":99}
   tokenize   JSON array of strings on stdin -> JSON array of {ids, text}
@@ -71,7 +72,7 @@ struct Args {
 };
 
 static Args parse_args(int argc, char** argv) {
-  const std::vector<std::string> flags = {"chat", "ignore-eos", "json", "no-cache", "paged"};
+  const std::vector<std::string> flags = {"chat", "ignore-eos", "json", "no-cache", "paged", "unfused"};
   const std::vector<std::string> values = {"prompt", "ids", "n", "out", "chunk", "batch", "prompt-len", "repeat", "bits", "file", "windows", "quant", "model", "threads"};
   Args a;
   for (int i = 2; i < argc; ++i) {
@@ -317,6 +318,7 @@ int main(int argc, char** argv) {
     if (!quant.empty() && quant != "int8" && quant != "int4")
       throw std::runtime_error("--quant must be int8 or int4");
     Model model(dir, pool, quant.empty() ? "model.safetensors" : "model." + quant + ".safetensors");
+    model.set_fused_attention(!a.has("unfused"));
     if (cmd == "perplexity") return cmd_perplexity(a, dir, model);
     if (cmd == "batch") return cmd_batch(model);
     if (cmd == "bench") return cmd_bench(a, model);

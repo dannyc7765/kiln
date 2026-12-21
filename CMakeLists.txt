@@ -36,6 +36,8 @@ add_executable(bench_kv_memory bench/kv_memory.cpp)
 target_link_libraries(bench_kv_memory PRIVATE kilncore)
 add_executable(bench_scheduler bench/scheduler.cpp)
 target_link_libraries(bench_scheduler PRIVATE kilncore)
+add_executable(bench_attention bench/attention.cpp)
+target_link_libraries(bench_attention PRIVATE kilncore)
 
 enable_testing()
 add_executable(unit_tests tests/unit_tests.cpp)

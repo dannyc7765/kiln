@@ -98,6 +98,15 @@ What it does not do, and the measured cost: llama.cpp also quantizes activations
 dot products (`vpmaddubsw`), which makes its q4_0 1.5x faster at batch 1. That breaks the
 f32-arithmetic design, so it would be a separate kernel family. It is the next step for speed.
 
+## Fused attention, aligned chunks
+
+The fused kernel is the default; the unfused one remains behind `--unfused` for the benchmark. The
+online softmax adds values in a different order from the unfused kernel, so the two are equal only
+within rounding (the parity tests still pass at 2e-3). Chunks start at multiples of 16 positions
+rather than at run boundaries. A contiguous cache and a paged one with 16-token blocks then group
+keys identically and still give the same bits. Work items are (token, KV head) pairs rather than
+(token, query head) pairs, so the 7 heads sharing a KV head share each K and V row.
+
 ## KV cache in f32
 
 Keys and values are stored in f32, which keeps cached and uncached results bit-identical. For Qwen

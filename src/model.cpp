@@ -146,27 +146,19 @@ void Model::attention(const Layer& l, size_t layer, size_t n) {
   });
 
   // Every key this pass needs is now cached, including those of its own earlier tokens.
+  // One work item is a token and a KV head, with the query heads that share it.
   const float scale = 1.0f / std::sqrt(float(hd));
-  pool_.parallel_for(n * H, 4, [&](size_t b, size_t e) {
-    thread_local std::vector<float> score;
+  const auto attend_fn = fused_attention_ ? attend : attend_unfused;
+  pool_.parallel_for(n * KH, 2, [&](size_t b, size_t e) {
+    thread_local std::vector<KVRun> runs;
     for (size_t i = b; i < e; ++i) {
-      const auto [kv, pos] = slots_[i / H];
-      const size_t kh = i % H / group, len = pos + 1;
-      const float* q = &q_[i * hd];
-      if (score.size() < len) score.resize(len * 2);
-      for (size_t s = 0; s < len;) {
-        const float* keys = kv->key(layer, kh, s);
-        for (const size_t end = std::min(len, s + kv->run(s)); s < end; ++s, keys += hd)
-          score[s] = dot(q, keys, hd) * scale;
-      }
-      softmax(score.data(), len);
-      float* c = &ctx_[i * hd];
-      std::fill_n(c, hd, 0.0f);
-      for (size_t s = 0; s < len;) {
-        const float* vals = kv->value(layer, kh, s);
-        for (const size_t end = std::min(len, s + kv->run(s)); s < end; ++s, vals += hd)
-          axpy(score[s], vals, c, hd);
-      }
+      const auto [kv, pos] = slots_[i / KH];
+      const size_t kh = i % KH, len = pos + 1;
+      runs.clear();
+      for (size_t s = 0; s < len; s += runs.back().n)
+        runs.push_back({kv->key(layer, kh, s), kv->value(layer, kh, s), std::min(kv->run(s), len - s)});
+      const size_t first = (i / KH * H + kh * group) * hd;
+      attend_fn(&q_[first], group, hd, runs.data(), len, scale, &ctx_[first]);
     }
   });
   linear(pool_, l.o, nullptr, ctx_.data(), n, r_.data());

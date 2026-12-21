@@ -28,6 +28,7 @@ class Model {
   Model(const std::string& dir, ThreadPool& pool, const std::string& weights = "model.safetensors");
 
   const ModelConfig& config() const { return cfg_; }
+  void set_fused_attention(bool on) { fused_attention_ = on; }
 
   // Runs every segment in one pass. Segments may differ in length and in cache size, and
   // are not padded: the matmuls see one flat list of tokens, and only attention knows
@@ -49,6 +50,7 @@ class Model {
   void mlp(const Layer& l, size_t n);                      // h_ -> r_
 
   ModelConfig cfg_;
+  bool fused_attention_ = true;
   ThreadPool& pool_;
   SafeTensors st_;
   std::vector<std::unique_ptr<std::vector<float>>> owned_;

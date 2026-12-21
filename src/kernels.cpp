@@ -217,6 +217,40 @@ void softmax(float* x, size_t n) {
   for (; i < n; ++i) x[i] *= inv;
 }
 
+static void exp_inplace(float* x, size_t n) {
+  size_t i = 0;
+  for (; i + 8 <= n; i += 8) _mm256_storeu_ps(x + i, exp8(_mm256_loadu_ps(x + i)));
+  if (i < n) {
+    alignas(32) float t[8] = {};
+    std::memcpy(t, x + i, (n - i) * sizeof(float));
+    _mm256_store_ps(t, exp8(_mm256_load_ps(t)));
+    std::memcpy(x + i, t, (n - i) * sizeof(float));
+  }
+}
+
+// out[d] += sum over s of p[s] * v[s][d], in order of s, holding 32 outputs in registers.
+static void accumulate(const float* p, const float* v, size_t n, size_t dim, float* out) {
+  size_t d = 0;
+  for (; d + 32 <= dim; d += 32) {
+    __m256 o0 = _mm256_loadu_ps(out + d), o1 = _mm256_loadu_ps(out + d + 8),
+           o2 = _mm256_loadu_ps(out + d + 16), o3 = _mm256_loadu_ps(out + d + 24);
+    for (size_t s = 0; s < n; ++s) {
+      const __m256 ps = _mm256_set1_ps(p[s]);
+      const float* row = v + s * dim + d;
+      o0 = _mm256_fmadd_ps(ps, _mm256_loadu_ps(row), o0);
+      o1 = _mm256_fmadd_ps(ps, _mm256_loadu_ps(row + 8), o1);
+      o2 = _mm256_fmadd_ps(ps, _mm256_loadu_ps(row + 16), o2);
+      o3 = _mm256_fmadd_ps(ps, _mm256_loadu_ps(row + 24), o3);
+    }
+    _mm256_storeu_ps(out + d, o0);
+    _mm256_storeu_ps(out + d + 8, o1);
+    _mm256_storeu_ps(out + d + 16, o2);
+    _mm256_storeu_ps(out + d + 24, o3);
+  }
+  for (; d < dim; ++d)
+    for (size_t s = 0; s < n; ++s) out[d] += p[s] * v[s * dim + d];
+}
+
 static inline __m256 silu_mul8(__m256 g, __m256 u) {
   const __m256 one = _mm256_set1_ps(1.0f);
   __m256 neg = _mm256_xor_ps(g, _mm256_set1_ps(-0.0f));
@@ -280,6 +314,15 @@ void softmax(float* x, size_t n) {
   float sum = 0;
   for (size_t i = 0; i < n; ++i) sum += x[i] = std::exp(x[i] - mx);
   for (size_t i = 0; i < n; ++i) x[i] /= sum;
+}
+
+static void exp_inplace(float* x, size_t n) {
+  for (size_t i = 0; i < n; ++i) x[i] = std::exp(x[i]);
+}
+
+static void accumulate(const float* p, const float* v, size_t n, size_t dim, float* out) {
+  for (size_t d = 0; d < dim; ++d)
+    for (size_t s = 0; s < n; ++s) out[d] += p[s] * v[s * dim + d];
 }
 
 void silu_mul(const float* gate, const float* up, size_t n, float* out) {
@@ -353,6 +396,71 @@ void linear(ThreadPool& pool, const Matrix& w, const float* bias, const float* x
       for (size_t t = 0; t < n; ++t)
         for (size_t r = r0; r < r1; ++r) y[t * w.rows + r] += bias[r];
   });
+}
+
+void attend_unfused(const float* q, size_t heads, size_t dim, const KVRun* runs, size_t len,
+                    float scale, float* out) {
+  thread_local std::vector<float> score;
+  if (score.size() < len) score.resize(len);
+  for (size_t h = 0; h < heads; ++h) {
+    const float* qh = q + h * dim;
+    float* o = out + h * dim;
+    size_t s = 0;
+    for (const KVRun* r = runs; s < len; ++r)
+      for (size_t i = 0; i < r->n && s < len; ++i, ++s) score[s] = dot(qh, r->k + i * dim, dim) * scale;
+    softmax(score.data(), len);
+    std::fill_n(o, dim, 0.0f);
+    s = 0;
+    for (const KVRun* r = runs; s < len; ++r)
+      for (size_t i = 0; i < r->n && s < len; ++i, ++s) axpy(score[s], r->v + i * dim, o, dim);
+  }
+}
+
+void attend(const float* q, size_t heads, size_t dim, const KVRun* runs, size_t len, float scale,
+            float* out) {
+  constexpr size_t kChunk = 16;
+  constexpr size_t kMaxHeads = 32;
+  if (heads > kMaxHeads) return attend_unfused(q, heads, dim, runs, len, scale, out);
+  float m[kMaxHeads], l[kMaxHeads];  // running max and running sum of exponentials, per head
+  alignas(32) float scores[kMaxHeads * kChunk];
+  std::fill_n(m, heads, -INFINITY);
+  std::fill_n(l, heads, 0.0f);
+  std::fill_n(out, heads * dim, 0.0f);
+
+  size_t pos = 0;
+  for (const KVRun* r = runs; pos < len; ++r) {
+    for (size_t i = 0; i < r->n && pos < len;) {
+      const size_t n = std::min({kChunk - pos % kChunk, r->n - i, len - pos});
+      const float *k = r->k + i * dim, *v = r->v + i * dim;
+      // Scores for n keys and all heads. Every head reuses the key rows while they are in L1.
+      // The keys play the weight rows of a tiny matmul, so the register-blocked tile kernel
+      // computes the scores. Its per-element arithmetic is that of dot().
+      linear_rows<DType::F32>(k, n, dim, q, heads, scores, 0, n);
+      for (size_t h = 0; h < heads; ++h) {
+        float* ph = scores + h * n;
+        for (size_t s = 0; s < n; ++s) ph[s] *= scale;
+        const float mx = std::max(m[h], *std::max_element(ph, ph + n));
+        // Rescale what has been accumulated so far to the new maximum.
+        const float correction = std::exp(m[h] - mx);
+        m[h] = mx;
+        for (size_t s = 0; s < n; ++s) ph[s] -= mx;
+        exp_inplace(ph, n);
+        float sum = 0;
+        for (size_t s = 0; s < n; ++s) sum += ph[s];
+        l[h] = l[h] * correction + sum;
+        float* o = out + h * dim;
+        if (correction != 1.0f)
+          for (size_t d = 0; d < dim; ++d) o[d] *= correction;
+        accumulate(ph, v, n, dim, o);
+      }
+      i += n;
+      pos += n;
+    }
+  }
+  for (size_t h = 0; h < heads; ++h) {
+    const float inv = 1.0f / l[h];
+    for (size_t d = 0; d < dim; ++d) out[h * dim + d] *= inv;
+  }
 }
 
 void copy_row(const Matrix& w, size_t row, float* out) {

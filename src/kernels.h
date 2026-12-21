@@ -34,6 +34,23 @@ void copy_row(const Matrix& w, size_t row, float* out);     // converts to f32
 // multiple of kGroup; out holds row_bytes(to, cols) bytes.
 void quantize_row(const float* x, size_t cols, DType to, void* out);
 
+// Attention for the query heads that share one KV head. q and out are [heads, dim]; the
+// keys and values of positions [0, len) arrive as runs of consecutive rows.
+struct KVRun {
+  const float *k, *v;
+  size_t n;
+};
+// Fused: one pass with an online softmax. Each key and value row is read once for all heads,
+// and the scores of 16 keys at a time stay in L1 instead of a full-length buffer. Keys are
+// taken in chunks aligned to multiples of 16 positions, so results do not depend on the run
+// layout as long as runs break only at such multiples (paged blocks of 16, 32, ...).
+void attend(const float* q, size_t heads, size_t dim, const KVRun* runs, size_t len, float scale,
+            float* out);
+// Unfused reference: scores for every key, then softmax, then a weighted sum of values,
+// one head at a time. Kept for tests and the microbenchmark.
+void attend_unfused(const float* q, size_t heads, size_t dim, const KVRun* runs, size_t len,
+                    float scale, float* out);
+
 const char* simd_name();
 
 }  // namespace kiln

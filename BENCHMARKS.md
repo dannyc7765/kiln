@@ -179,6 +179,33 @@ The prefill numbers above already include one fix. At first, quantized prefill r
 because each group of three tokens unpacked the weights again. Four rows are now unpacked once per
 pass and reused for every token, with identical arithmetic: 225 to 240 tok/s.
 
+## Fused attention
+
+`attend` in `src/kernels.cpp` replaces three passes (all scores, softmax, weighted sum of values)
+with one pass and an online softmax. Keys come 16 at a time; the scores of the 7 query heads that
+share a KV head are computed together by the matmul tile kernel; and the output stays in registers
+while value rows stream past. Each K and V row is read once per KV head instead of once per query
+head.
+
+Microbenchmark (`./build/bench_attention`, one thread, one decode step of Qwen's shape, paged
+layout, best of 5):
+
+| Context | Unfused | Fused | Speedup |
+|--:|--:|--:|--:|
+| 128 | 15.0 µs | 6.7 µs | 2.2x |
+| 512 | 52.1 µs | 30.0 µs | 1.7x |
+| 2,048 | 228 µs | 91 µs | 2.5x |
+| 8,192 | 947 µs | 365 µs | 2.6x |
+| 32,768 | 6,448 µs | 2,487 µs | 2.6x |
+
+End to end (`python bench/fused_attention.py`, 2,048-token prompt, 8 threads, 2 interleaved runs):
+prefill 10.9 s to 8.6 s and decode steps 60 ms to 47 ms, both 21% less. At 128 tokens the
+difference is lost in the noise, because attention is a small share of the step.
+
+Writing the kernel took two attempts. The first, with one dot product per score, was only 1.3x to
+1.8x faster: each dot ends in a horizontal sum, and the 7 heads re-read every key from L1. Computing
+scores with the tile kernel made it 2.2x to 2.6x.
+
 ## Reproducing
 
 ```sh
@@ -194,5 +221,6 @@ python bench/paged_overhead.py
 ./build/kiln quantize --bits 8 && ./build/kiln quantize --bits 4
 python scripts/fetch_baselines.py q8_0 q4_0 && python scripts/fetch_wikitext.py
 python bench/perplexity.py
+./build/bench_attention && python bench/fused_attention.py
 for e in kiln-int8 kiln-int4 llama.cpp-q8_0 llama.cpp-q4_0; do python bench/run.py $e; done
 ```

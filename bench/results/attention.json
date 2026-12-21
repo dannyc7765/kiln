@@ -1,0 +1,7 @@
+{"heads":7,"dim":64,"rows":[
+ {"context":128,"unfused_us":14.96,"fused_us":6.67,"speedup":2.24,"fused_gb_s":9.8},
+ {"context":512,"unfused_us":52.05,"fused_us":30.01,"speedup":1.73,"fused_gb_s":8.7},
+ {"context":2048,"unfused_us":227.59,"fused_us":90.91,"speedup":2.50,"fused_gb_s":11.5},
+ {"context":8192,"unfused_us":946.69,"fused_us":365.32,"speedup":2.59,"fused_gb_s":11.5},
+ {"context":32768,"unfused_us":6448.03,"fused_us":2486.81,"speedup":2.59,"fused_gb_s":6.7}
+]}

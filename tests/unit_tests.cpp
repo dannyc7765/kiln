@@ -112,6 +112,36 @@ static void test_quantized_linear() {
   }
 }
 
+static void test_attention() {
+  const size_t heads = 7, dim = 64, len = 203;
+  std::vector<float> q = randn(heads * dim, 8), k = randn(len * dim, 9), v = randn(len * dim, 10);
+  for (float& x : k) x *= 3;  // peaky scores exercise the running-max correction
+  // The same rows split into runs two ways: one contiguous run, and blocks of 16.
+  std::vector<KVRun> whole = {{k.data(), v.data(), len}}, paged;
+  for (size_t s = 0; s < len; s += 16) paged.push_back({&k[s * dim], &v[s * dim], 16});
+  const float scale = 0.125f;
+  std::vector<float> a(heads * dim), b(heads * dim), c(heads * dim);
+  attend(q.data(), heads, dim, whole.data(), len, scale, a.data());
+  attend(q.data(), heads, dim, paged.data(), len, scale, b.data());
+  attend_unfused(q.data(), heads, dim, paged.data(), len, scale, c.data());
+  CHECK(a == b);  // run layout does not change a bit
+  for (size_t h = 0; h < heads; ++h) {
+    std::vector<double> w(len);
+    double mx = -1e300, sum = 0;
+    for (size_t s = 0; s < len; ++s) {
+      for (size_t d = 0; d < dim; ++d) w[s] += double(q[h * dim + d]) * k[s * dim + d];
+      mx = std::max(mx, w[s] *= scale);
+    }
+    for (double& x : w) sum += x = std::exp(x - mx);
+    for (size_t d = 0; d < dim; ++d) {
+      double want = 0;
+      for (size_t s = 0; s < len; ++s) want += w[s] / sum * v[s * dim + d];
+      CHECK(std::fabs(a[h * dim + d] - want) < 1e-5);
+      CHECK(std::fabs(c[h * dim + d] - want) < 1e-5);
+    }
+  }
+}
+
 static void test_vector_ops() {
   for (size_t n : {1, 7, 8, 9, 31, 100}) {
     std::vector<float> x = randn(n, 4), p = x;
@@ -250,6 +280,7 @@ int main() {
   test_paged_cache();
   test_linear();
   test_quantized_linear();
+  test_attention();
   test_vector_ops();
   test_threadpool();
   test_json();
