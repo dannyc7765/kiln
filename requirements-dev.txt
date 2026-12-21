@@ -1,0 +1,8 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+cmake
+ninja
+numpy
+matplotlib
+pytest
+torch
+transformers

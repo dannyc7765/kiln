@@ -1,0 +1,7 @@
+.venv/
+build*/
+models/
+.cache/
+__pycache__/
+.pytest_cache/
+*.part

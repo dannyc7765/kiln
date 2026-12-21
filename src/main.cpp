@@ -1,0 +1,179 @@
+// Command-line front end.
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "json.h"
+#include "model.h"
+#include "tokenizer.h"
+#include "unicode.h"
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#endif
+
+using namespace kiln;
+using Clock = std::chrono::steady_clock;
+
+static double seconds_since(Clock::time_point t) {
+  return std::chrono::duration<double>(Clock::now() - t).count();
+}
+
+static const char* kUsage = R"(usage: kiln <command> [options]
+
+  generate   greedy generation
+      --prompt TEXT | --ids 1,2,3    the input
+      --chat                         wrap --prompt in the ChatML template
+      --n N                          tokens to generate (default 64)
+      --ignore-eos                   keep going past end-of-sequence
+      --json                         print ids and timings instead of text
+  logits     write logits for every input position as raw little-endian f32
+      --ids 1,2,3  --out FILE
+  tokenize   JSON array of strings on stdin -> JSON array of {ids, text}
+
+  common:  --model DIR (default models/qwen2.5-0.5b)   --threads N
+)";
+
+struct Args {
+  std::map<std::string, std::string> opt;
+  bool has(const std::string& k) const { return opt.count(k) != 0; }
+  std::string str(const std::string& k, const std::string& fallback) const {
+    auto it = opt.find(k);
+    return it == opt.end() ? fallback : it->second;
+  }
+  int num(const std::string& k, int fallback) const {
+    return has(k) ? std::stoi(opt.at(k)) : fallback;
+  }
+};
+
+static Args parse_args(int argc, char** argv) {
+  const std::vector<std::string> flags = {"chat", "ignore-eos", "json"};
+  const std::vector<std::string> values = {"prompt", "ids", "n", "out", "model", "threads"};
+  Args a;
+  for (int i = 2; i < argc; ++i) {
+    std::string k = argv[i];
+    if (k.rfind("--", 0) == 0) k = k.substr(2);
+    if (std::count(flags.begin(), flags.end(), k)) a.opt[k] = "1";
+    else if (std::count(values.begin(), values.end(), k) && i + 1 < argc) a.opt[k] = argv[++i];
+    else throw std::runtime_error("bad argument: " + std::string(argv[i]));
+  }
+  return a;
+}
+
+static std::vector<int> parse_ids(const std::string& s) {
+  std::vector<int> out;
+  for (size_t i = 0; i < s.size();) {
+    size_t used = 0;
+    out.push_back(std::stoi(s.substr(i), &used));
+    i += used;
+    if (i < s.size() && s[i++] != ',') throw std::runtime_error("bad --ids");
+  }
+  return out;
+}
+
+static std::string ids_json(const std::vector<int>& ids) {
+  std::string s = "[";
+  for (size_t i = 0; i < ids.size(); ++i) s += (i ? "," : "") + std::to_string(ids[i]);
+  return s + "]";
+}
+
+static int cmd_tokenize(const std::string& dir) {
+  Tokenizer tok(dir + "/tokenizer.json");
+  std::string in{std::istreambuf_iterator<char>(std::cin), {}};
+  const Json doc = Json::parse(in);
+  std::cout << "[";
+  bool first = true;
+  for (const Json& s : doc.array()) {
+    std::vector<int> ids = tok.encode(s.str());
+    std::cout << (first ? "" : ",\n") << "{\"ids\":" << ids_json(ids)
+              << ",\"text\":" << Json::quote(tok.decode(ids)) << "}";
+    first = false;
+  }
+  std::cout << "]\n";
+  return 0;
+}
+
+static int cmd_logits(const Args& a, Model& model) {
+  std::vector<float> logits = model.forward(parse_ids(a.str("ids", "")), true);
+  std::ofstream f(a.str("out", "logits.bin"), std::ios::binary);
+  f.write(reinterpret_cast<const char*>(logits.data()),
+          std::streamsize(logits.size() * sizeof(float)));
+  if (!f.flush()) throw std::runtime_error("cannot write logits");
+  return 0;
+}
+
+static int cmd_generate(const Args& a, const std::string& dir, Model& model) {
+  Tokenizer tok(dir + "/tokenizer.json");
+  std::vector<int> ids;
+  if (a.has("ids")) {
+    ids = parse_ids(a.str("ids", ""));
+  } else {
+    std::string p = a.str("prompt", "The capital of France is");
+    if (a.has("chat")) p = "<|im_start|>user\n" + p + "<|im_end|>\n<|im_start|>assistant\n";
+    ids = tok.encode(p);
+  }
+  const bool json = a.has("json");
+  const auto& eos = model.config().eos;
+  std::vector<int> out;
+  std::string pending;
+  double first = 0;
+  const auto start = Clock::now();
+  for (int i = 0, n = a.num("n", 64); i < n; ++i) {
+    std::vector<float> logits = model.forward(ids);
+    int next = argmax(logits.data(), logits.size());
+    if (i == 0) first = seconds_since(start);
+    if (!a.has("ignore-eos") && std::count(eos.begin(), eos.end(), next)) break;
+    ids.push_back(next);
+    out.push_back(next);
+    if (!json) {
+      pending += tok.decode(next, true);
+      size_t ready = complete_utf8_prefix(pending);
+      std::fwrite(pending.data(), 1, ready, stdout);
+      std::fflush(stdout);
+      pending.erase(0, ready);
+    }
+  }
+  const double total = seconds_since(start);
+  if (json) {
+    std::printf("{\"ids\":%s,\"ttft_s\":%.6f,\"total_s\":%.6f}\n", ids_json(out).c_str(), first,
+                total);
+  } else {
+    std::fwrite(pending.data(), 1, pending.size(), stdout);
+    std::fprintf(stderr, "\n[%zu tokens, first %.0f ms, %.1f tok/s after, %s]\n", out.size(),
+                 first * 1e3, out.size() > 1 ? double(out.size() - 1) / (total - first) : 0.0,
+                 simd_name());
+  }
+  return 0;
+}
+
+int main(int argc, char** argv) {
+#ifdef _WIN32
+  _setmode(_fileno(stdout), _O_BINARY);
+  _setmode(_fileno(stdin), _O_BINARY);
+  SetConsoleOutputCP(CP_UTF8);
+#endif
+  const std::string cmd = argc > 1 ? argv[1] : "";
+  if (cmd != "generate" && cmd != "logits" && cmd != "tokenize") {
+    std::fputs(kUsage, stderr);
+    return cmd == "--help" || cmd == "help" ? 0 : 2;
+  }
+  try {
+    const Args a = parse_args(argc, argv);
+    const std::string dir = a.str("model", "models/qwen2.5-0.5b");
+    if (cmd == "tokenize") return cmd_tokenize(dir);
+    ThreadPool pool(a.num("threads", ThreadPool::default_threads()));
+    Model model(dir, pool);
+    return cmd == "logits" ? cmd_logits(a, model) : cmd_generate(a, dir, model);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "error: %s\n", e.what());
+    return 1;
+  }
+}

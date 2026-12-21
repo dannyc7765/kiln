@@ -1,0 +1,41 @@
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: avx2, flags: "" }
+          - { name: scalar, flags: "-DKILN_SCALAR=ON" }
+          - { name: sanitizers, flags: "-DKILN_SANITIZE=ON" }
+    name: unit (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ ${{ matrix.flags }}
+      - run: cmake --build build -j
+      - run: ctest --test-dir build --output-on-failure
+  parity:
+    name: parity with transformers (SmolLM2-135M)
+    runs-on: ubuntu-latest
+    env:
+      KILN_REQUIRE_MODELS: smollm2-135m
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: requirements-dev.txt }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            models
+            .cache
+          key: smollm2-${{ hashFiles('models.json', 'tests/reference.py') }}
+      - run: pip install -r requirements-dev.txt
+      - run: python scripts/fetch_model.py smollm2-135m
+      - run: cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ && cmake --build build -j
+      - run: python -m pytest -k smollm2
