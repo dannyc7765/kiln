@@ -46,6 +46,14 @@ def test_cache_is_bit_identical(kiln, model_dir, ref, tmp_path):
         assert pieces.read_bytes() == whole.read_bytes()
 
 
+def test_paged_cache_is_bit_identical(kiln, model_dir, ref, tmp_path):
+    """The long prompt spans many 16-token blocks; chunks of 37 straddle their boundaries."""
+    args = ("logits", "--model", model_dir, "--ids", csv(ref["long"]["ids"]), "--chunk", 37)
+    kiln(*args, "--out", tmp_path / "contiguous.bin")
+    kiln(*args, "--out", tmp_path / "paged.bin", "--paged")
+    assert (tmp_path / "paged.bin").read_bytes() == (tmp_path / "contiguous.bin").read_bytes()
+
+
 def test_cached_generation_matches_uncached(kiln, model_dir, ref):
     args = ("generate", "--model", model_dir, "--ids", csv(ref["code"]["ids"]), "--n", N_NEW,
             "--ignore-eos", "--json")

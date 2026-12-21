@@ -11,6 +11,7 @@
 
 #include "json.h"
 #include "kernels.h"
+#include "kv_cache.h"
 #include "safetensors.h"
 #include "threadpool.h"
 #include "unicode.h"
@@ -150,7 +151,65 @@ static void test_unicode() {
   CHECK(complete_utf8_prefix("a\xC3\xA9") == 3);
 }
 
+static ModelConfig tiny_config() {
+  ModelConfig c{};
+  c.layers = 2;
+  c.kv_heads = 3;
+  c.head_dim = 4;
+  return c;
+}
+
+static void write_token(PagedCache& kv, float tag) {
+  for (size_t l = 0; l < 2; ++l)
+    for (size_t h = 0; h < 3; ++h)
+      for (size_t d = 0; d < 4; ++d) {
+        kv.key(l, h, kv.size())[d] = tag + float(l * 100 + h * 10 + d);
+        kv.value(l, h, kv.size())[d] = -tag - float(l * 100 + h * 10 + d);
+      }
+  kv.advance(1);
+}
+
+static bool holds(PagedCache& kv, size_t pos, float tag) {
+  bool ok = true;
+  for (size_t l = 0; l < 2; ++l)
+    for (size_t h = 0; h < 3; ++h)
+      for (size_t d = 0; d < 4; ++d)
+        ok &= kv.key(l, h, pos)[d] == tag + float(l * 100 + h * 10 + d) &&
+              kv.value(l, h, pos)[d] == -tag - float(l * 100 + h * 10 + d);
+  return ok;
+}
+
+static void test_paged_cache() {
+  BlockPool pool(tiny_config(), 4, 4);
+  CHECK(pool.block_bytes() == 4 * BlockPool::bytes_per_token(tiny_config()));
+  {
+    PagedCache a(pool);
+    CHECK(a.reserve(6) && a.blocks() == 2 && a.capacity() == 8 && pool.available() == 2);
+    for (int i = 0; i < 6; ++i) write_token(a, float(i * 1000));
+    CHECK(a.run(0) == 4 && a.run(5) == 3);
+
+    PagedCache b = a.fork();  // shares both blocks
+    CHECK(b.size() == 6 && pool.available() == 2);
+    CHECK(b.reserve(1) && pool.available() == 1);  // copies the shared tail only
+    write_token(b, 70000);
+    CHECK(a.reserve(1) && pool.available() == 1);  // the tail is a's alone now
+    write_token(a, 60000);
+    for (int i = 0; i < 6; ++i) CHECK(holds(a, i, float(i * 1000)) && holds(b, i, float(i * 1000)));
+    CHECK(holds(a, 6, 60000) && holds(b, 6, 70000));
+
+    CHECK(!b.reserve(6) && b.blocks() == 2 && pool.available() == 1);  // all or nothing
+    b.truncate(4);  // back to the block it shares with a
+    CHECK(b.blocks() == 1 && pool.available() == 2);
+    a.clear();
+    CHECK(pool.available() == 3 && holds(b, 3, 3000));  // b keeps the shared block alive
+    PagedCache c = std::move(b);
+    CHECK(c.size() == 4 && b.size() == 0 && b.blocks() == 0);
+  }
+  CHECK(pool.available() == pool.total());  // nothing leaked
+}
+
 int main() {
+  test_paged_cache();
   test_linear();
   test_vector_ops();
   test_threadpool();

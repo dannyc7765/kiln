@@ -78,6 +78,28 @@ as a tie.
 | 64 | 2.62 s | 13.23 s | 5.0x |
 | 128 | 5.02 s | 40.38 s | 8.0x |
 
+## Paged KV cache
+
+`./build/bench_kv_memory` drives the real block allocator with 2,000 synthetic requests (lognormal
+lengths, median 128 prompt and 96 output tokens, outputs capped at 512) and a 512 MB budget. No model
+runs. The contiguous cache reserves prompt + 512 tokens, because it cannot grow and the output
+length is unknown at admission.
+
+| Cache | Block tokens | Mean concurrent sequences | Memory holding tokens | Preemptions |
+|---|--:|--:|--:|--:|
+| contiguous | | 30.0 | 42.5% | 0 |
+| paged | 8 | 67.8 | 98.8% | 36 |
+| **paged (default)** | **16** | **65.4** | **97.5%** | **5** |
+| paged | 32 | 60.9 | 95.0% | 0 |
+| paged | 64 | 53.8 | 90.2% | 0 |
+| paged | 128 | 43.5 | 82.1% | 0 |
+
+The gain depends on the workload: the further real outputs fall short of the cap, the more a
+contiguous reservation wastes.
+
+Speed cost (`python bench/paged_overhead.py`, batch 4, 256-token prompts, 4 interleaved runs each):
+-0.3% per decode step and +2.5% on prefill. Both are inside the run-to-run spread.
+
 ## Reproducing
 
 ```sh
@@ -86,4 +108,7 @@ python bench/run.py kiln          # one engine at a time
 python bench/run.py llama.cpp
 python bench/run.py transformers
 python bench/charts.py
+python bench/kv_cache.py
+./build/bench_kv_memory
+python bench/paged_overhead.py
 ```

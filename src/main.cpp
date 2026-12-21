@@ -6,6 +6,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -39,8 +40,9 @@ static const char* kUsage = R"(usage: kiln <command> [options]
   logits     write logits for every input position as raw little-endian f32
       --ids 1,2,3  --out FILE
       --chunk N                      feed the input N tokens at a time through the KV cache
+      --paged                        use the paged cache
   bench      time one prefill and N decode steps for a batch of equal-length prompts
-      --batch B  --prompt-len P  --n N  --repeat R
+      --batch B  --prompt-len P  --n N  --repeat R  --paged
   tokenize   JSON array of strings on stdin -> JSON array of {ids, text}
 
   common:  --model DIR (default models/qwen2.5-0.5b)   --threads N
@@ -59,7 +61,7 @@ struct Args {
 };
 
 static Args parse_args(int argc, char** argv) {
-  const std::vector<std::string> flags = {"chat", "ignore-eos", "json", "no-cache"};
+  const std::vector<std::string> flags = {"chat", "ignore-eos", "json", "no-cache", "paged"};
   const std::vector<std::string> values = {"prompt", "ids", "n", "out", "chunk", "batch", "prompt-len", "repeat", "model", "threads"};
   Args a;
   for (int i = 2; i < argc; ++i) {
@@ -105,13 +107,24 @@ static int cmd_tokenize(const std::string& dir) {
   return 0;
 }
 
+// A cache with room for `tokens`. Paged caches draw on `pool`, created on first use.
+static std::unique_ptr<KVCache> make_cache(const Args& a, const ModelConfig& c, size_t tokens,
+                                           size_t sequences, std::unique_ptr<BlockPool>& pool) {
+  if (!a.has("paged")) return std::make_unique<ContiguousCache>(c, tokens);
+  if (!pool) pool = std::make_unique<BlockPool>(c, sequences * (tokens / 16 + 1), 16);
+  auto kv = std::make_unique<PagedCache>(*pool);
+  if (!kv->reserve(tokens)) throw std::runtime_error("block pool exhausted");
+  return kv;
+}
+
 static int cmd_logits(const Args& a, Model& model) {
   const std::vector<int> ids = parse_ids(a.str("ids", ""));
   const size_t chunk = size_t(std::max(1, a.num("chunk", int(ids.size()))));
-  KVCache kv(model.config(), ids.size());
+  std::unique_ptr<BlockPool> pool;
+  auto kv = make_cache(a, model.config(), ids.size(), 1, pool);
   std::ofstream f(a.str("out", "logits.bin"), std::ios::binary);
   for (size_t i = 0; i < ids.size(); i += chunk) {
-    const Segment seg{&ids[i], std::min(chunk, ids.size() - i), &kv};
+    const Segment seg{&ids[i], std::min(chunk, ids.size() - i), kv.get()};
     const float* logits = model.forward({&seg, 1}, true);
     f.write(reinterpret_cast<const char*>(logits),
             std::streamsize(seg.n * model.config().vocab_size * sizeof(float)));
@@ -124,21 +137,22 @@ static int cmd_logits(const Args& a, Model& model) {
 static int cmd_bench(const Args& a, Model& model) {
   const size_t batch = size_t(std::max(1, a.num("batch", 1)));
   const size_t prompt = size_t(std::max(1, a.num("prompt-len", 128)));
+  std::unique_ptr<BlockPool> pool;
   const int n = std::max(1, a.num("n", 64)), vocab = int(model.config().vocab_size);
   for (int r = -1; r < a.num("repeat", 3); ++r) {  // round -1 warms up and is not reported
     std::vector<std::vector<int>> seq(batch);
-    std::vector<KVCache> kv;
+    std::vector<std::unique_ptr<KVCache>> kv;
     std::vector<Segment> segs;
     for (size_t b = 0; b < batch; ++b) {
       for (size_t i = 0; i < prompt; ++i) seq[b].push_back(int(1000 + (b * 7919 + i * 31) % 10000));
-      kv.emplace_back(model.config(), prompt + size_t(n));
+      kv.push_back(make_cache(a, model.config(), prompt + size_t(n), batch, pool));
     }
     std::vector<double> took;
     const int steps = r < 0 ? 2 : n;
     for (int i = 0; i < steps; ++i) {
       segs.clear();
       for (size_t b = 0; b < batch; ++b)
-        segs.push_back({&seq[b][kv[b].size()], seq[b].size() - kv[b].size(), &kv[b]});
+        segs.push_back({&seq[b][kv[b]->size()], seq[b].size() - kv[b]->size(), kv[b].get()});
       const auto start = Clock::now();
       const float* logits = model.forward(segs);
       for (size_t b = 0; b < batch; ++b) seq[b].push_back(argmax(logits + b * vocab, vocab));
@@ -170,10 +184,10 @@ static int cmd_generate(const Args& a, const std::string& dir, Model& model) {
   std::vector<double> at;  // seconds from the start to each token
   const int n = std::max(0, a.num("n", 64));
   const bool cached = !a.has("no-cache");
-  KVCache kv(model.config(), ids.size() + size_t(n));
+  ContiguousCache kv(model.config(), ids.size() + size_t(n));
   const auto start = Clock::now();
   for (int i = 0; i < n; ++i) {
-    if (!cached) kv.truncate(0);
+    if (!cached) kv.clear();
     const Segment seg{&ids[kv.size()], ids.size() - kv.size(), &kv};
     int next = argmax(model.forward({&seg, 1}), model.config().vocab_size);
     at.push_back(seconds_since(start));

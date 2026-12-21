@@ -12,7 +12,7 @@ option(KILN_SANITIZE "Address and undefined-behaviour sanitizers" OFF)
 
 find_package(Threads REQUIRED)
 add_library(kilncore STATIC
-  src/json.cpp src/kernels.cpp src/model.cpp src/safetensors.cpp
+  src/json.cpp src/kernels.cpp src/kv_cache.cpp src/model.cpp src/safetensors.cpp
   src/threadpool.cpp src/tokenizer.cpp src/unicode.cpp)
 target_include_directories(kilncore PUBLIC src)
 target_link_libraries(kilncore PUBLIC Threads::Threads)
@@ -31,6 +31,9 @@ endif()
 
 add_executable(kiln src/main.cpp)
 target_link_libraries(kiln PRIVATE kilncore)
+
+add_executable(bench_kv_memory bench/kv_memory.cpp)
+target_link_libraries(bench_kv_memory PRIVATE kilncore)
 
 enable_testing()
 add_executable(unit_tests tests/unit_tests.cpp)

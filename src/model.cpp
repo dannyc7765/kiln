@@ -152,13 +152,21 @@ void Model::attention(const Layer& l, size_t layer, size_t n) {
     for (size_t i = b; i < e; ++i) {
       const auto [kv, pos] = slots_[i / H];
       const size_t kh = i % H / group, len = pos + 1;
-      const float *q = &q_[i * hd], *keys = kv->key(layer, kh, 0), *vals = kv->value(layer, kh, 0);
+      const float* q = &q_[i * hd];
       if (score.size() < len) score.resize(len * 2);
-      for (size_t s = 0; s < len; ++s) score[s] = dot(q, keys + s * hd, hd) * scale;
+      for (size_t s = 0; s < len;) {
+        const float* keys = kv->key(layer, kh, s);
+        for (const size_t end = std::min(len, s + kv->run(s)); s < end; ++s, keys += hd)
+          score[s] = dot(q, keys, hd) * scale;
+      }
       softmax(score.data(), len);
       float* c = &ctx_[i * hd];
       std::fill_n(c, hd, 0.0f);
-      for (size_t s = 0; s < len; ++s) axpy(score[s], vals + s * hd, c, hd);
+      for (size_t s = 0; s < len;) {
+        const float* vals = kv->value(layer, kh, s);
+        for (const size_t end = std::min(len, s + kv->run(s)); s < end; ++s, vals += hd)
+          axpy(score[s], vals, c, hd);
+      }
     }
   });
   linear(pool_, l.o, nullptr, ctx_.data(), n, r_.data());

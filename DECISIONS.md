@@ -55,6 +55,18 @@ list of tokens. Prefill, single-token decode and a mixed batch of both are then 
 and unequal lengths waste no work on padding. Only attention needs to know which cache a token
 belongs to. Batching and paging build on this interface.
 
+## Paged KV cache: one block spans every layer
+
+A block holds K and V of 16 consecutive tokens for all layers (384 KiB for Qwen). One allocation then
+covers a step for the whole model and each sequence has a single block table. Attention iterates over
+contiguous runs, so the same code reads both layouts and the outputs are bit-identical. On a GPU,
+paging needs a special attention kernel; on a CPU, following one pointer per 16 tokens costs nothing
+measurable. Sixteen tokens wastes 2.5% of memory; eight would waste less but leaves less slack
+when sequences grow, and preempted more often in the simulation.
+
+Blocks are reference counted with copy-on-write on the partly filled tail, so sequences can share a
+prefix.
+
 ## KV cache in f32
 
 Keys and values are stored in f32, which keeps cached and uncached results bit-identical. For Qwen

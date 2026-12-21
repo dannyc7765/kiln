@@ -1,0 +1,8 @@
+{"budget_mb":512,"bytes_per_token":24576,"requests":2000,"rows":[
+ {"cache":"contiguous","block_tokens":0,"mean_sequences":30.0,"utilization":0.4248,"steps":8555,"preempted":0},
+ {"cache":"paged","block_tokens":8,"mean_sequences":67.8,"utilization":0.9882,"steps":3789,"preempted":36},
+ {"cache":"paged","block_tokens":16,"mean_sequences":65.4,"utilization":0.9750,"steps":3920,"preempted":5},
+ {"cache":"paged","block_tokens":32,"mean_sequences":60.9,"utilization":0.9496,"steps":4208,"preempted":0},
+ {"cache":"paged","block_tokens":64,"mean_sequences":53.8,"utilization":0.9021,"steps":4763,"preempted":0},
+ {"cache":"paged","block_tokens":128,"mean_sequences":43.5,"utilization":0.8209,"steps":5889,"preempted":0}
+]}
