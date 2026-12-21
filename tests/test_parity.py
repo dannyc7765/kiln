@@ -54,6 +54,23 @@ def test_paged_cache_is_bit_identical(kiln, model_dir, ref, tmp_path):
     assert (tmp_path / "paged.bin").read_bytes() == (tmp_path / "contiguous.bin").read_bytes()
 
 
+@pytest.mark.parametrize("shape", ["roomy", "chunked", "preempting"])
+def test_scheduler_matches_reference(kiln, model_dir, ref, shape):
+    """Batching, split prompts and preemption must not change any request's tokens."""
+    prompts, max_new, limits = {
+        "roomy": (list(PROMPTS), (N_NEW, 9, 40, 25, 31), {}),
+        "chunked": (list(PROMPTS), (N_NEW, 9, 40, 25, 31), {"max_batch": 3, "step_tokens": 7}),
+        # Four prompts of at most two blocks are admitted together, then outgrow the pool.
+        "preempting": (["fact", "code", "chat", "unicode"], [N_NEW] * 4, {"kv_blocks": 12}),
+    }[shape]
+    requests = [{"ids": ref[p]["ids"].tolist(), "max_new": n} for p, n in zip(prompts, max_new)]
+    out = json.loads(kiln("batch", "--model", model_dir,
+                          stdin=json.dumps({"requests": requests, **limits}).encode()))
+    for p, r, got in zip(prompts, requests, out["outputs"], strict=True):
+        assert got == ref[p]["greedy"][: r["max_new"]].tolist(), p
+    assert (out["preemptions"] > 0) == (shape == "preempting")
+
+
 def test_cached_generation_matches_uncached(kiln, model_dir, ref):
     args = ("generate", "--model", model_dir, "--ids", csv(ref["code"]["ids"]), "--n", N_NEW,
             "--ignore-eos", "--json")

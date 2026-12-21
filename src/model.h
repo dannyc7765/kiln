@@ -19,6 +19,7 @@ struct Segment {
   const int* tokens;
   size_t n;
   KVCache* kv;
+  bool want_logits = true;  // false for a prompt chunk that is not the last
 };
 
 class Model {
@@ -30,7 +31,7 @@ class Model {
   // Runs every segment in one pass. Segments may differ in length and in cache size, and
   // are not padded: the matmuls see one flat list of tokens, and only attention knows
   // where each sequence starts. Returns logits, valid until the next call:
-  // [segments, vocab] for each segment's last token, or [tokens, vocab] if all_logits.
+  // one row of [vocab] for the last token of each segment that wants logits, or [tokens, vocab] if all_logits.
   const float* forward(std::span<const Segment> segments, bool all_logits = false);
 
  private:

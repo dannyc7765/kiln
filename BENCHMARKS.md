@@ -100,6 +100,26 @@ contiguous reservation wastes.
 Speed cost (`python bench/paged_overhead.py`, batch 4, 256-token prompts, 4 interleaved runs each):
 -0.3% per decode step and +2.5% on prefill. Both are inside the run-to-run spread.
 
+## Continuous batching
+
+`./build/bench_scheduler <static|continuous>` replays one trace in real time: 40 requests, Poisson
+arrivals at 4 per second, lognormal lengths (median 48 prompt and 48 output tokens), batch limit 8.
+That rate is more than the machine can serve, so a queue builds up. Two runs each, order swapped:
+
+| | Static | Continuous |
+|---|--:|--:|
+| Output tok/s | 51.0, 50.2 | **69.2, 67.1** |
+| Mean sequences decoding per step | 2.9 | 5.6 |
+| TTFT p50 | 13.6 s, 12.4 s | **5.6 s, 5.2 s** |
+| TTFT p99 | 32.2 s, 31.5 s | **16.1 s, 18.9 s** |
+| Time per output token p50 | **61 ms, 61 ms** | 87 ms, 100 ms |
+| Request latency p50 | 16.6 s, 15.4 s | **10.8 s, 11.2 s** |
+
+Continuous batching is about 1.35x faster because finished sequences are replaced at once. Static
+batching wins on time per output token: its batch drains, so each step carries less work, and no
+prompts are processed between decode steps. The static baseline is a favourable one, since its
+finished sequences drop out of the pass instead of being padded.
+
 ## Reproducing
 
 ```sh
@@ -110,5 +130,6 @@ python bench/run.py transformers
 python bench/charts.py
 python bench/kv_cache.py
 ./build/bench_kv_memory
+./build/bench_scheduler static && ./build/bench_scheduler continuous
 python bench/paged_overhead.py
 ```

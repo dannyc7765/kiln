@@ -232,7 +232,7 @@ const float* Model::forward(std::span<const Segment> segments, bool all_logits) 
     t = 0;
     for (const Segment& s : segments) {
       t += s.n;
-      std::copy_n(&h_[(t - 1) * d], d, &h_[rows++ * d]);
+      if (s.want_logits) std::copy_n(&h_[(t - 1) * d], d, &h_[rows++ * d]);
     }
   }
   reserve(logits_, rows * cfg_.vocab_size);

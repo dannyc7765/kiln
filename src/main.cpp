@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "engine.h"
 #include "json.h"
 #include "model.h"
 #include "tokenizer.h"
@@ -43,6 +44,8 @@ static const char* kUsage = R"(usage: kiln <command> [options]
       --paged                        use the paged cache
   bench      time one prefill and N decode steps for a batch of equal-length prompts
       --batch B  --prompt-len P  --n N  --repeat R  --paged
+  batch      run requests through the scheduler; JSON on stdin:
+      {"requests":[{"ids":[1,2],"max_new":8}],"max_batch":4,"step_tokens":64,"kv_blocks":99}
   tokenize   JSON array of strings on stdin -> JSON array of {ids, text}
 
   common:  --model DIR (default models/qwen2.5-0.5b)   --threads N
@@ -167,6 +170,36 @@ static int cmd_bench(const Args& a, Model& model) {
   return 0;
 }
 
+static int cmd_batch(Model& model) {
+  const std::string in{std::istreambuf_iterator<char>(std::cin), {}};
+  const Json doc = Json::parse(in);
+  EngineConfig cfg;
+  auto opt = [&](const char* key, size_t& v) {
+    if (const Json* j = doc.get(key)) v = size_t(std::max<int64_t>(0, j->integer()));
+  };
+  opt("max_batch", cfg.max_batch);
+  opt("step_tokens", cfg.step_tokens);
+  opt("kv_blocks", cfg.kv_blocks);
+  Engine engine(model, cfg);
+  const auto& reqs = doc.at("requests").array();
+  std::vector<std::vector<int>> out(reqs.size());
+  for (size_t i = 0; i < reqs.size(); ++i) {
+    Request r;
+    for (const Json& t : reqs[i].at("ids").array()) r.prompt.push_back(int(t.integer()));
+    r.max_new = size_t(std::max<int64_t>(0, reqs[i].at("max_new").integer()));
+    r.ignore_eos = true;
+    r.on_token = [&out, i](int token, Finish) { out[i].push_back(token); };
+    engine.submit(std::move(r));
+  }
+  while (engine.step()) {}
+  std::printf("{\"outputs\":[");
+  for (size_t i = 0; i < out.size(); ++i) std::printf("%s%s", i ? "," : "", ids_json(out[i]).c_str());
+  const EngineStats& s = engine.stats();
+  std::printf("],\"steps\":%llu,\"preemptions\":%llu}\n", (unsigned long long)s.steps,
+              (unsigned long long)s.preemptions);
+  return 0;
+}
+
 static int cmd_generate(const Args& a, const std::string& dir, Model& model) {
   Tokenizer tok(dir + "/tokenizer.json");
   std::vector<int> ids;
@@ -223,7 +256,8 @@ int main(int argc, char** argv) {
   SetConsoleOutputCP(CP_UTF8);
 #endif
   const std::string cmd = argc > 1 ? argv[1] : "";
-  if (cmd != "generate" && cmd != "logits" && cmd != "tokenize" && cmd != "bench") {
+  if (cmd != "generate" && cmd != "logits" && cmd != "tokenize" && cmd != "bench" &&
+      cmd != "batch") {
     std::fputs(kUsage, stderr);
     return cmd == "--help" || cmd == "help" ? 0 : 2;
   }
@@ -233,6 +267,7 @@ int main(int argc, char** argv) {
     if (cmd == "tokenize") return cmd_tokenize(dir);
     ThreadPool pool(a.num("threads", ThreadPool::default_threads()));
     Model model(dir, pool);
+    if (cmd == "batch") return cmd_batch(model);
     if (cmd == "bench") return cmd_bench(a, model);
     return cmd == "logits" ? cmd_logits(a, model) : cmd_generate(a, dir, model);
   } catch (const std::exception& e) {

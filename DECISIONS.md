@@ -67,6 +67,20 @@ when sequences grow, and preempted more often in the simulation.
 Blocks are reference counted with copy-on-write on the partly filled tail, so sequences can share a
 prefix.
 
+## Scheduler: first come first served, decode first, preempt the newest by recomputing
+
+- Each step is one forward pass of at most 128 tokens. Decoding sequences go in first, one token
+  each, and prompts fill the rest in chunks, so a long prompt slows running streams by a bounded
+  amount instead of stalling them.
+- Admission never skips ahead of the head of the queue, so large requests are not starved.
+- When blocks run out, the newest sequence frees its cache and returns to the head of the queue with
+  its tokens; they are recomputed later. Swapping would copy the cache to the same RAM it occupies.
+- `submit` rejects any request that could not finish with the whole pool to itself. The oldest
+  sequence can therefore always proceed, which rules out livelock.
+
+Because the kernels are bit-identical across batch shapes, the tests require every request to match
+the Hugging Face tokens exactly through batching, chunking and preemption.
+
 ## KV cache in f32
 
 Keys and values are stored in f32, which keeps cached and uncached results bit-identical. For Qwen
