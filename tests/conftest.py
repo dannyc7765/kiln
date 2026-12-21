@@ -37,4 +37,5 @@ def kiln():
         assert r.returncode == 0, r.stderr.decode(errors="replace")
         return r.stdout.decode("utf-8")
 
+    run.exe = exe
     return run

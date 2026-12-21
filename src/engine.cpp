@@ -1,9 +1,43 @@
 #include "engine.h"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace kiln {
+
+int sample(const float* logits, size_t vocab, const Sampling& p, std::mt19937_64& rng) {
+  if (p.temperature <= 0) return argmax(logits, vocab);
+  thread_local std::vector<int> idx;
+  thread_local std::vector<float> prob;
+  size_t k = p.top_k ? std::min(p.top_k, vocab) : vocab;
+  if (p.top_p < 1) k = std::min<size_t>(k, 1024);
+  idx.resize(vocab);
+  for (size_t i = 0; i < vocab; ++i) idx[i] = int(i);
+  auto more_likely = [&](int a, int b) { return logits[a] > logits[b] || (logits[a] == logits[b] && a < b); };
+  if (k < vocab) {
+    std::nth_element(idx.begin(), idx.begin() + std::ptrdiff_t(k), idx.end(), more_likely);
+    idx.resize(k);
+    std::sort(idx.begin(), idx.end(), more_likely);
+  }
+  prob.resize(k);
+  const float top = k < vocab ? logits[idx[0]] : logits[argmax(logits, vocab)];
+  double sum = 0;
+  for (size_t i = 0; i < k; ++i)
+    sum += prob[i] = float(std::exp(double(logits[idx[i]] - top) / p.temperature));
+  if (p.top_p < 1) {  // keep the shortest prefix reaching top_p of the mass
+    double mass = 0;
+    size_t keep = 0;
+    while (keep < k && mass < p.top_p * sum) mass += prob[keep++];
+    k = std::max<size_t>(keep, 1);
+    sum = mass;
+  }
+  // Uniform in [0, sum) from 53 random bits: the same on every standard library.
+  double u = double(rng() >> 11) * 0x1.0p-53 * sum;
+  for (size_t i = 0; i < k; ++i)
+    if ((u -= prob[i]) < 0) return idx[i];
+  return idx[k - 1];
+}
 
 Engine::Engine(Model& model, const EngineConfig& cfg)
     : model_(model), cfg_(cfg), pool_(model.config(), cfg.kv_blocks, cfg.block_tokens) {
@@ -11,7 +45,7 @@ Engine::Engine(Model& model, const EngineConfig& cfg)
     throw std::runtime_error("engine: step_tokens must cover one token per sequence");
 }
 
-uint64_t Engine::submit(Request r) {
+void Engine::validate(const Request& r) const {
   if (r.prompt.empty() || r.max_new == 0) throw std::runtime_error("engine: empty request");
   for (int t : r.prompt)
     if (t < 0 || size_t(t) >= model_.config().vocab_size)
@@ -21,10 +55,21 @@ uint64_t Engine::submit(Request r) {
   const size_t total = r.prompt.size() + r.max_new;
   if (total > model_.config().max_positions || pool_.blocks_for(total) > pool_.total())
     throw std::runtime_error("engine: request exceeds the context or KV cache size");
+}
+
+uint64_t Engine::submit(Request r) {
+  validate(r);
   std::vector<int> tokens = r.prompt;
+  const uint64_t seed = r.sampling.seed;
   waiting_.push_back(std::make_unique<Sequence>(
-      Sequence{next_id_, std::move(r), std::move(tokens), PagedCache(pool_)}));
+      Sequence{next_id_, std::move(r), std::move(tokens), PagedCache(pool_), std::mt19937_64(seed)}));
   return next_id_++;
+}
+
+bool Engine::contains(uint64_t id) const {
+  auto match = [&](const auto& s) { return s->id == id; };
+  return std::any_of(waiting_.begin(), waiting_.end(), match) ||
+         std::any_of(running_.begin(), running_.end(), match);
 }
 
 bool Engine::cancel(uint64_t id) {
@@ -94,7 +139,7 @@ bool Engine::step() {
   for (size_t i = 0; i < segs.size(); ++i) {
     if (!segs[i].want_logits) continue;  // prompt not finished yet
     Sequence& s = *who[i];
-    const int token = argmax(logits, vocab);
+    const int token = sample(logits, vocab, s.req.sampling, s.rng);
     logits += vocab;
     s.tokens.push_back(token);
     Finish f = Finish::None;

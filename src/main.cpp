@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -13,6 +14,7 @@
 
 #include "engine.h"
 #include "json.h"
+#include "server.h"
 #include "model.h"
 #include "tokenizer.h"
 #include "unicode.h"
@@ -48,6 +50,8 @@ static const char* kUsage = R"(usage: kiln <command> [options]
       --batch B  --prompt-len P  --n N  --repeat R  --paged  --unfused
   batch      run requests through the scheduler; JSON on stdin:
       {"requests":[{"ids":[1,2],"max_new":8}],"max_batch":4,"step_tokens":64,"kv_blocks":99}
+  serve      OpenAI-compatible HTTP server (src/server.cpp)
+      --host 127.0.0.1  --port 8000  --max-batch 16  --kv-mb 512
   tokenize   JSON array of strings on stdin -> JSON array of {ids, text}
 
   quantize   write int8 or int4 weights beside the originals
@@ -73,7 +77,7 @@ struct Args {
 
 static Args parse_args(int argc, char** argv) {
   const std::vector<std::string> flags = {"chat", "ignore-eos", "json", "no-cache", "paged", "unfused"};
-  const std::vector<std::string> values = {"prompt", "ids", "n", "out", "chunk", "batch", "prompt-len", "repeat", "bits", "file", "windows", "quant", "model", "threads"};
+  const std::vector<std::string> values = {"prompt", "ids", "n", "out", "chunk", "batch", "prompt-len", "repeat", "bits", "file", "windows", "quant", "host", "port", "max-batch", "kv-mb", "model", "threads"};
   Args a;
   for (int i = 2; i < argc; ++i) {
     std::string k = argv[i];
@@ -301,7 +305,8 @@ int main(int argc, char** argv) {
 #endif
   const std::string cmd = argc > 1 ? argv[1] : "";
   if (cmd != "generate" && cmd != "logits" && cmd != "tokenize" && cmd != "bench" &&
-      cmd != "batch" && cmd != "quantize" && cmd != "perplexity") {
+      cmd != "batch" && cmd != "quantize" && cmd != "perplexity" &&
+      cmd != "serve") {
     std::fputs(kUsage, stderr);
     return cmd == "--help" || cmd == "help" ? 0 : 2;
   }
@@ -319,6 +324,15 @@ int main(int argc, char** argv) {
       throw std::runtime_error("--quant must be int8 or int4");
     Model model(dir, pool, quant.empty() ? "model.safetensors" : "model." + quant + ".safetensors");
     model.set_fused_attention(!a.has("unfused"));
+    if (cmd == "serve") {
+      ServerOptions o;
+      o.host = a.str("host", o.host);
+      o.port = a.num("port", o.port);
+      o.max_batch = size_t(std::max(1, a.num("max-batch", int(o.max_batch))));
+      o.kv_mb = size_t(std::max(16, a.num("kv-mb", int(o.kv_mb))));
+      o.model_name = std::filesystem::path(dir).filename().string();
+      return serve(model, Tokenizer(dir + "/tokenizer.json"), o);
+    }
     if (cmd == "perplexity") return cmd_perplexity(a, dir, model);
     if (cmd == "batch") return cmd_batch(model);
     if (cmd == "bench") return cmd_bench(a, model);

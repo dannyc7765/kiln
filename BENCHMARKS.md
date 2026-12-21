@@ -206,6 +206,24 @@ Writing the kernel took two attempts. The first, with one dot product per score,
 1.8x faster: each dot ends in a horizontal sum, and the 7 heads re-read every key from L1. Computing
 scores with the tile kernel made it 2.2x to 2.6x.
 
+## HTTP server under load
+
+`./build/kiln serve --max-batch 16`, then `python scripts/loadtest.py --concurrency 1 4 8 16`: each
+client keeps one streaming chat request in flight, 64 output tokens, temperature 0.7. Times are
+measured by the client and include HTTP and JSON.
+
+| Concurrent clients | Output tok/s | TTFT p50 / p99 | Inter-token p50 / p99 | Errors |
+|--:|--:|--:|--:|--:|
+| 1 | 19.3 | 182 / 198 ms | 47 / 70 ms | 0 |
+| 4 | 59.5 | 531 / 639 ms | 56 / 195 ms | 0 |
+| 8 | 80.7 | 717 / 1,405 ms | 77 / 499 ms | 0 |
+| 16 | 98.9 | 1,117 / 2,658 ms | 123 / 549 ms | 0 |
+
+Throughput is below the `kiln bench` figures at the same batch size because new prompts keep
+arriving: each pass carries up to 128 prompt tokens alongside the decodes. That is also the source of
+the inter-token p99. A pass with a full prompt chunk takes about 0.5 s, and every stream in it waits.
+A smaller `step_tokens` would trade time to first token for steadier streams.
+
 ## Reproducing
 
 ```sh
@@ -222,5 +240,6 @@ python bench/paged_overhead.py
 python scripts/fetch_baselines.py q8_0 q4_0 && python scripts/fetch_wikitext.py
 python bench/perplexity.py
 ./build/bench_attention && python bench/fused_attention.py
+./build/kiln serve & python scripts/loadtest.py --out bench/results/loadtest.json
 for e in kiln-int8 kiln-int4 llama.cpp-q8_0 llama.cpp-q4_0; do python bench/run.py $e; done
 ```

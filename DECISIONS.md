@@ -107,6 +107,17 @@ rather than at run boundaries. A contiguous cache and a paged one with 16-token 
 keys identically and still give the same bits. Work items are (token, KV head) pairs rather than
 (token, query head) pairs, so the 7 heads sharing a KV head share each K and V row.
 
+## Server: plain sockets, one engine thread
+
+The server has no HTTP framework and no async runtime. Each connection gets a thread, which is plenty
+for the batch sizes one CPU can serve. One engine thread owns the scheduler; connections reach it
+through a mutex-protected command queue and receive tokens through a per-request channel.
+Detokenizing, UTF-8 boundary handling and stop strings run on the connection thread, so the engine
+thread does nothing but forward passes. A failed write means the client is gone and cancels its
+request, freeing its KV blocks at the next step (tested). Only the chat template may contain special
+tokens: text in a `prompt` or a message is encoded with special-token parsing off, so a user cannot
+inject `<|im_start|>`.
+
 ## KV cache in f32
 
 Keys and values are stored in f32, which keeps cached and uncached results bit-identical. For Qwen
