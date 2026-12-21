@@ -1,6 +1,7 @@
 #include "safetensors.h"
 
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -73,17 +74,22 @@ SafeTensors::SafeTensors(const std::string& path) : file_(path) {
     TensorView t;
     if (dt == "F32") t.dtype = DType::F32;
     else if (dt == "BF16") t.dtype = DType::BF16;
+    else if (dt == "KILN_Q8") t.dtype = DType::Q8;
+    else if (dt == "KILN_Q4") t.dtype = DType::Q4;
     else throw std::runtime_error("safetensors: unsupported dtype " + dt + " for " + name);
 
     // Offsets come from the file, so check them before anything dereferences them.
-    uint64_t bytes = dtype_size(t.dtype);
+    uint64_t elements = 1;
     for (const Json& d : info.at("shape").array()) {
       int64_t dim = d.integer();
-      if (dim < 0 || (dim > 0 && bytes > data_len / uint64_t(dim)))
+      if (dim < 0 || (dim > 0 && elements > 4 * data_len / uint64_t(dim)))
         throw std::runtime_error("safetensors: bad shape for " + name);
-      bytes *= uint64_t(dim);
+      elements *= uint64_t(dim);
       t.shape.push_back(dim);
     }
+    if (is_quantized(t.dtype) && (t.shape.empty() || t.shape.back() % int64_t(kGroup) != 0))
+      throw std::runtime_error("safetensors: bad shape for " + name);
+    const uint64_t bytes = row_bytes(t.dtype, elements);
     const auto& off = info.at("data_offsets").array();
     if (off.size() != 2) throw std::runtime_error("safetensors: bad offsets for " + name);
     int64_t b = off[0].integer(), e = off[1].integer();
@@ -101,6 +107,51 @@ const TensorView& SafeTensors::get(const std::string& name,
   if (it->second.shape != shape)
     throw std::runtime_error("safetensors: unexpected shape for " + name);
   return it->second;
+}
+
+const char* dtype_name(DType t) {
+  switch (t) {
+    case DType::F32: return "F32";
+    case DType::BF16: return "BF16";
+    case DType::Q8: return "KILN_Q8";
+    case DType::Q4: return "KILN_Q4";
+  }
+  return "";
+}
+
+static size_t tensor_bytes(const TensorOut& t) {
+  size_t elements = 1;
+  for (int64_t d : t.shape) elements *= size_t(d);
+  return row_bytes(t.dtype, elements);
+}
+
+void write_safetensors(const std::string& path, const std::vector<TensorOut>& tensors) {
+  std::string header = "{";
+  size_t offset = 0;
+  for (const TensorOut& t : tensors) {
+    if (offset) header += ",";
+    header += Json::quote(t.name) + ":{\"dtype\":\"" + dtype_name(t.dtype) + "\",\"shape\":[";
+    for (size_t i = 0; i < t.shape.size(); ++i)
+      header += (i ? "," : "") + std::to_string(t.shape[i]);
+    header += "],\"data_offsets\":[" + std::to_string(offset) + ",";
+    offset += tensor_bytes(t);
+    header += std::to_string(offset) + "]}";
+  }
+  header += "}";
+  header.resize((header.size() + 7) / 8 * 8, ' ');
+
+  // Written under a temporary name, so an interrupted run never leaves a truncated model.
+  const std::string part = path + ".part";
+  {
+    std::ofstream f(part, std::ios::binary);
+    const uint64_t len = header.size();
+    f.write(reinterpret_cast<const char*>(&len), 8);
+    f << header;
+    for (const TensorOut& t : tensors)
+      f.write(static_cast<const char*>(t.data()), std::streamsize(tensor_bytes(t)));
+    if (!f.flush()) throw std::runtime_error("cannot write " + part);
+  }
+  std::filesystem::rename(part, path);
 }
 
 std::string read_file(const std::string& path) {

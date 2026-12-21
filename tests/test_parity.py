@@ -71,6 +71,18 @@ def test_scheduler_matches_reference(kiln, model_dir, ref, shape):
     assert (out["preemptions"] > 0) == (shape == "preempting")
 
 
+def test_perplexity_matches_reference(kiln, model_dir, ref, tmp_path):
+    logits, ids = ref["long"]["logits"].astype(np.float64), ref["long"]["ids"]
+    top = logits[:-1].max(-1, keepdims=True)
+    logp = logits[:-1] - top - np.log(np.exp(logits[:-1] - top).sum(-1, keepdims=True))
+    want = -logp[np.arange(len(ids) - 1), ids[1:]].mean()
+    text = tmp_path / "text.txt"
+    text.write_bytes(PROMPTS["long"].encode())
+    out = json.loads(kiln("perplexity", "--model", model_dir, "--file", text))
+    assert out["tokens"] == len(ids) - 1
+    assert abs(out["nll"] - want) < 1e-4
+
+
 def test_cached_generation_matches_uncached(kiln, model_dir, ref):
     args = ("generate", "--model", model_dir, "--ids", csv(ref["code"]["ids"]), "--n", N_NEW,
             "--ignore-eos", "--json")

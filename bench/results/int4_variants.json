@@ -1,0 +1,7 @@
+{"note": "8 WikiText-2 windows (4088 tokens), mean nll delta vs bf16 (nll 2.9923), paired stderr about 0.011",
+ "rows": [
+  {"variant": "absmax scale", "delta_nll": 0.1473, "bytes": 376968960},
+  {"variant": "least-squares scale search", "delta_nll": 0.1404, "note": "32 windows"},
+  {"variant": "x^2-weighted scale search", "delta_nll": 0.1353, "bytes": 376968960},
+  {"variant": "absmax, down_proj int8", "delta_nll": 0.1037, "bytes": 429266688},
+  {"variant": "x^2-weighted, down_proj int8", "delta_nll": 0.0992, "bytes": 429266688}]}

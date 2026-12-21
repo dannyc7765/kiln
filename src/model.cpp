@@ -76,8 +76,8 @@ const float* Model::vector(const std::string& name, size_t n) {
   return owned_.back()->data();
 }
 
-Model::Model(const std::string& dir, ThreadPool& pool)
-    : cfg_(ModelConfig::load(dir)), pool_(pool), st_(dir + "/model.safetensors") {
+Model::Model(const std::string& dir, ThreadPool& pool, const std::string& weights)
+    : cfg_(ModelConfig::load(dir)), pool_(pool), st_(dir + "/" + weights) {
   const size_t d = cfg_.hidden, qd = cfg_.heads * cfg_.head_dim, kd = cfg_.kv_heads * cfg_.head_dim;
   embed_ = matrix("model.embed_tokens.weight", cfg_.vocab_size, d);
   lm_head_ = cfg_.tie_embeddings ? embed_ : matrix("lm_head.weight", cfg_.vocab_size, d);
@@ -239,6 +239,39 @@ const float* Model::forward(std::span<const Segment> segments, bool all_logits) 
   linear(pool_, lm_head_, nullptr, h_.data(), rows, logits_.data());
   for (const Segment& s : segments) s.kv->advance(s.n);
   return logits_.data();
+}
+
+std::string quantize_model(const std::string& dir, int bits, ThreadPool& pool) {
+  if (bits != 4 && bits != 8) throw std::runtime_error("quantize: bits must be 4 or 8");
+  const SafeTensors in(dir + "/model.safetensors");
+  std::vector<uint8_t> buf;
+  std::vector<TensorOut> out;
+  for (const auto& [name, t] : in.all()) {
+    if (t.shape.size() != 2 || t.shape[1] % int64_t(kGroup) != 0) {
+      out.push_back({name, t.dtype, t.shape, [data = t.data] { return data; }});
+      continue;
+    }
+    const bool keep8 = name == "model.embed_tokens.weight" || name == "lm_head.weight" ||
+                       name.find("down_proj") != std::string::npos;
+    const DType to = bits == 8 || keep8 ? DType::Q8 : DType::Q4;
+    const Matrix m{t.dtype, size_t(t.shape[0]), size_t(t.shape[1]), t.data};
+    out.push_back({name, to, t.shape, [m, to, &buf, &pool]() -> const void* {
+      const size_t stride = row_bytes(to, m.cols);
+      buf.resize(m.rows * stride);
+      pool.parallel_for(m.rows, 64, [&](size_t b, size_t e) {
+        std::vector<float> row(m.cols);
+        for (size_t r = b; r < e; ++r) {
+          copy_row(m, r, row.data());
+          quantize_row(row.data(), m.cols, to, &buf[r * stride]);
+        }
+      });
+      return buf.data();
+    }});
+  }
+  std::sort(out.begin(), out.end(), [](auto& a, auto& b) { return a.name < b.name; });
+  const std::string path = dir + "/model.int" + std::to_string(bits) + ".safetensors";
+  write_safetensors(path, out);
+  return path;
 }
 
 int argmax(const float* x, size_t n) { return int(std::max_element(x, x + n) - x); }

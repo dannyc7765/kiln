@@ -120,6 +120,65 @@ batching wins on time per output token: its batch drains, so each step carries l
 prompts are processed between decode steps. The static baseline is a favourable one, since its
 finished sequences drop out of the pass instead of being padded.
 
+## Quantization
+
+Weight-only, symmetric, one f32 scale per group of 32 weights (`src/kernels.cpp`, `quantize_row`).
+Activations, arithmetic and the KV cache stay f32. `kiln quantize --bits 8|4` writes a mappable
+file once; loading it copies nothing. In int4 mode the embedding/output matrix and `down_proj` stay
+int8.
+
+**Quality.** Perplexity on the first 32 windows of 512 tokens of the WikiText-2 raw test set
+(16,352 scored tokens; `python bench/perplexity.py`). Each window starts with an empty cache. All
+formats score the same tokens, so the paired difference is much more precise than either value:
+
+| Weights | File | Perplexity | Change in mean NLL (paired stderr) |
+|---|--:|--:|--:|
+| bf16 | 988 MB | 17.60 | |
+| int8 | 556 MB | 17.57 | -0.0012 (0.0005) |
+| int4 (output and down_proj int8) | 429 MB | 19.30 | +0.0923 (0.0042) |
+
+int8 is lossless within noise. int4 costs 9.7% in perplexity. These figures are not comparable with
+`llama-perplexity`'s, which scores only the second half of each window.
+
+How the int4 recipe was chosen (8 windows, paired stderr about 0.011; `bench/results/int4_variants.json`):
+
+| int4 variant | Change in mean NLL | File |
+|---|--:|--:|
+| Scale from the largest weight in the group | +0.147 | 377 MB |
+| Least-squares scale search (32 windows) | +0.140 | 377 MB |
+| Scale search weighted by x² | +0.135 | 377 MB |
+| **Largest-weight scale, down_proj int8 (shipped)** | **+0.104** | **429 MB** |
+| Weighted search, down_proj int8 | +0.099 | 429 MB |
+
+Minimizing weight error barely moved perplexity; protecting the matrix with the largest input
+outliers removed a third of the loss for 14% more bytes. The weighted search adds a little more,
+within noise, so the simpler rule shipped.
+
+**Speed.**
+
+![Decode throughput by weight format](docs/img/formats.png)
+
+| Weights | Decode tok/s, batch 1 | Decode tok/s, batch 8 | Prefill tok/s (512) | Peak MB, batch 1 |
+|---|--:|--:|--:|--:|
+| kiln bf16 | 22 | 125 | 247 | 1,014 |
+| kiln int8 | 39 | 122 | 241 | 582 |
+| kiln int4 | 45 | 130 | 240 | 456 |
+| llama.cpp f16 | 20 | 127 | 237 | 1,085 |
+| llama.cpp q8_0 | 43 | 143 | 248 | 621 |
+| llama.cpp q4_0 | 67 | 182 | 337 | 643 |
+
+At batch 1 int8 nearly halves the bytes per token and nearly doubles decode speed. int4 gains much
+less, because kiln's kernel stops being limited by memory: each weight is widened to f32 and
+multiplied in f32, about five instructions per eight weights. llama.cpp quantizes the activations
+to int8 as well and multiplies integers, 32 at a time, so its q4_0 is 1.5x faster at batch 1 and
+1.4x at batch 8. It also prefills faster. At batch 8, kiln's quantized formats are no faster than
+bf16, since the arithmetic is the same f32 work. kiln int4 uses the least memory: llama.cpp keeps a
+second, repacked copy of the q4_0 weights.
+
+The prefill numbers above already include one fix. At first, quantized prefill ran at 151 tok/s,
+because each group of three tokens unpacked the weights again. Four rows are now unpacked once per
+pass and reused for every token, with identical arithmetic: 225 to 240 tok/s.
+
 ## Reproducing
 
 ```sh
@@ -132,4 +191,8 @@ python bench/kv_cache.py
 ./build/bench_kv_memory
 ./build/bench_scheduler static && ./build/bench_scheduler continuous
 python bench/paged_overhead.py
+./build/kiln quantize --bits 8 && ./build/kiln quantize --bits 4
+python scripts/fetch_baselines.py q8_0 q4_0 && python scripts/fetch_wikitext.py
+python bench/perplexity.py
+for e in kiln-int8 kiln-int4 llama.cpp-q8_0 llama.cpp-q4_0; do python bench/run.py $e; done
 ```

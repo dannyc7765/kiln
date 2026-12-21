@@ -49,6 +49,41 @@ def grouped_bars(data, keep, xkey, value, title, subtitle, xlabel, fmt, filename
     plt.close(fig)
 
 
+def formats_chart() -> None:
+    """Decode speed against weight format for kiln and llama.cpp."""
+    pairs = [("16-bit", "kiln", "llama.cpp"), ("8-bit", "kiln-int8", "llama.cpp-q8_0"),
+             ("4-bit", "kiln-int4", "llama.cpp-q4_0")]
+    res = {}
+    for _, *names in pairs:
+        for n in names:
+            res[n] = json.loads((ROOT / "bench" / "results" / f"{n}.json").read_text())
+    fig, axes = plt.subplots(1, 2, figsize=(8.4, 4.4), dpi=160, sharey=False)
+    for ax, (batch, prompt) in zip(axes, [(1, 128), (8, 128)]):
+        for i, (engine, color) in enumerate([(1, COLORS["kiln"]), (2, COLORS["llama.cpp"])]):
+            vals = [next(r["decode_tok_s"] for r in res[p[engine]]["rows"]
+                         if (r["batch"], r["prompt"]) == (batch, prompt)) for p in pairs]
+            pos = [g + (i - 0.5) * 0.36 for g in range(len(pairs))]
+            bars = ax.bar(pos, vals, 0.33, color=color, zorder=2,
+                          label=["kiln", "llama.cpp b13581"][i] if batch == 1 else None)
+            ax.bar_label(bars, ["{:.0f}".format(v) for v in vals], padding=2, fontsize=9)
+        ax.set_xticks(range(len(pairs)), [p[0] for p in pairs])
+        ax.set_title(f"Batch size {batch}", fontsize=11, color=MUTED, loc="left")
+        ax.set_yticks([])
+        ax.margins(y=0.12)
+        ax.tick_params(length=0)
+        for side in ("top", "right", "left"):
+            ax.spines[side].set_visible(False)
+        ax.spines["bottom"].set_color(GRID)
+    fig.suptitle("Decode throughput by weight format", x=0.02, y=0.98, ha="left", fontsize=14,
+                 fontweight="bold")
+    fig.text(0.02, 0.885, "Tokens per second, 128-token prompts; higher is better. "
+             "Qwen2.5-0.5B, Ryzen 7 5825U, 8 threads", ha="left", fontsize=10, color=MUTED)
+    fig.legend(loc="lower center", ncols=2, frameon=False, fontsize=9, bbox_to_anchor=(0.5, 0))
+    fig.subplots_adjust(left=0.02, right=0.98, top=0.78, bottom=0.17, wspace=0.08)
+    fig.savefig(ROOT / "docs" / "img" / "formats.png")
+    plt.close(fig)
+
+
 def write_table(data) -> None:
     lines = ["| Batch | Prompt | Engine | TTFT ms | Prefill tok/s | Decode tok/s (min to max) | "
              "Step p50 / p99 ms | Peak MB |", "|--:|--:|---|--:|--:|--:|--:|--:|"]
@@ -71,6 +106,7 @@ def write_table(data) -> None:
 def main() -> None:
     data = load()
     write_table(data)
+    formats_chart()
     where = "Qwen2.5-0.5B, Ryzen 7 5825U, 8 threads"
     grouped_bars(data, lambda r: r["prompt"] == 128, "batch", "decode_tok_s",
                  "Decode throughput by batch size",

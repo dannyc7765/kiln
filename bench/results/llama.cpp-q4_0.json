@@ -1,0 +1,95 @@
+{
+ "engine": "llama.cpp-q4_0",
+ "config": "q4_0 GGUF, build b13581",
+ "model": "qwen2.5-0.5b",
+ "gen": 32,
+ "repeats": 3,
+ "env": {
+  "cpu": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+  "os": "Windows-11-10.0.26300-SP0",
+  "threads": 8,
+  "ram_free_mb_at_start": 2796,
+  "cpu_busy_percent_at_start": 8.1,
+  "commit": "9586c11-dirty"
+ },
+ "rows": [
+  {
+   "batch": 1,
+   "prompt": 32,
+   "ttft_ms": 89.866,
+   "prefill_tok_s": 356.0857276389291,
+   "decode_tok_s": 73.74138435622619,
+   "decode_tok_s_all": [
+    73.74138435622619,
+    71.38443417797478,
+    74.87692106100597
+   ],
+   "peak_mb": 635.097088
+  },
+  {
+   "batch": 1,
+   "prompt": 128,
+   "ttft_ms": 353.665,
+   "prefill_tok_s": 361.9244200019793,
+   "decode_tok_s": 67.08679773749775,
+   "decode_tok_s_all": [
+    72.75786410195195,
+    63.448631393193146,
+    67.08679773749775
+   ],
+   "peak_mb": 643.11296
+  },
+  {
+   "batch": 1,
+   "prompt": 512,
+   "ttft_ms": 1521.417,
+   "prefill_tok_s": 336.5283811078751,
+   "decode_tok_s": 51.4524049175636,
+   "decode_tok_s_all": [
+    51.4524049175636,
+    45.56003246152313,
+    58.01852241328044
+   ],
+   "peak_mb": 682.672128
+  },
+  {
+   "batch": 2,
+   "prompt": 128,
+   "ttft_ms": 692.226,
+   "prefill_tok_s": 369.82141670494894,
+   "decode_tok_s": 110.1770924609603,
+   "decode_tok_s_all": [
+    95.14026499536934,
+    110.1770924609603,
+    113.50979376689345
+   ],
+   "peak_mb": 658.6368
+  },
+  {
+   "batch": 4,
+   "prompt": 128,
+   "ttft_ms": 1302.9250000000002,
+   "prefill_tok_s": 392.96198937007114,
+   "decode_tok_s": 161.0589626796185,
+   "decode_tok_s_all": [
+    161.0589626796185,
+    153.48660409689322,
+    168.42437679691045
+   ],
+   "peak_mb": 688.304128
+  },
+  {
+   "batch": 8,
+   "prompt": 128,
+   "ttft_ms": 2703.3680000000004,
+   "prefill_tok_s": 378.7867578516872,
+   "decode_tok_s": 181.92878625073197,
+   "decode_tok_s_all": [
+    186.46008443145698,
+    181.92878625073197,
+    175.60093589811305
+   ],
+   "peak_mb": 708.243456
+  }
+ ]
+}

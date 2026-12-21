@@ -1,6 +1,7 @@
 // Command-line front end.
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -48,7 +49,13 @@ static const char* kUsage = R"(usage: kiln <command> [options]
       {"requests":[{"ids":[1,2],"max_new":8}],"max_batch":4,"step_tokens":64,"kv_blocks":99}
   tokenize   JSON array of strings on stdin -> JSON array of {ids, text}
 
+  quantize   write int8 or int4 weights beside the originals
+      --bits 8|4
+  perplexity score a text file in independent 512-token windows
+      --file FILE  --windows N (default 32)
+
   common:  --model DIR (default models/qwen2.5-0.5b)   --threads N
+           --quant int8|int4 (needs `kiln quantize` first)
 )";
 
 struct Args {
@@ -65,7 +72,7 @@ struct Args {
 
 static Args parse_args(int argc, char** argv) {
   const std::vector<std::string> flags = {"chat", "ignore-eos", "json", "no-cache", "paged"};
-  const std::vector<std::string> values = {"prompt", "ids", "n", "out", "chunk", "batch", "prompt-len", "repeat", "model", "threads"};
+  const std::vector<std::string> values = {"prompt", "ids", "n", "out", "chunk", "batch", "prompt-len", "repeat", "bits", "file", "windows", "quant", "model", "threads"};
   Args a;
   for (int i = 2; i < argc; ++i) {
     std::string k = argv[i];
@@ -170,6 +177,42 @@ static int cmd_bench(const Args& a, Model& model) {
   return 0;
 }
 
+static int cmd_perplexity(const Args& a, const std::string& dir, Model& model) {
+  constexpr size_t kWindow = 512, kChunk = 64;  // chunked because a row of logits is ~600 KB
+  const Tokenizer tok(dir + "/tokenizer.json");
+  const std::vector<int> ids = tok.encode(read_file(a.str("file", "")), false);
+  const size_t vocab = model.config().vocab_size, limit = size_t(std::max(1, a.num("windows", 32)));
+  ContiguousCache kv(model.config(), kWindow);
+  std::vector<double> window_nll;  // summed over each window
+  size_t scored = 0;
+  const auto start = Clock::now();
+  for (size_t w = 0; w < limit && w * kWindow + 1 < ids.size(); ++w) {
+    const int* s = &ids[w * kWindow];
+    const size_t len = std::min(kWindow, ids.size() - w * kWindow);
+    kv.clear();
+    double nll = 0;
+    for (size_t i = 0; i < len; i += kChunk) {
+      const Segment seg{s + i, std::min(kChunk, len - i), &kv};
+      const float* logits = model.forward({&seg, 1}, true);
+      for (size_t t = i; t < i + seg.n && t + 1 < len; ++t, ++scored) {
+        const float* l = logits + (t - i) * vocab;
+        const float mx = *std::max_element(l, l + vocab);
+        double sum = 0;
+        for (size_t v = 0; v < vocab; ++v) sum += std::exp(double(l[v] - mx));
+        nll += std::log(sum) - double(l[s[t + 1]] - mx);
+      }
+    }
+    window_nll.push_back(nll);
+  }
+  double total = 0;
+  for (double v : window_nll) total += v;
+  std::printf("{\"tokens\":%zu,\"nll\":%.6f,\"perplexity\":%.4f,\"seconds\":%.1f,\"window_nll\":[",
+              scored, total / double(scored), std::exp(total / double(scored)), seconds_since(start));
+  for (size_t i = 0; i < window_nll.size(); ++i) std::printf("%s%.4f", i ? "," : "", window_nll[i]);
+  std::printf("]}\n");
+  return 0;
+}
+
 static int cmd_batch(Model& model) {
   const std::string in{std::istreambuf_iterator<char>(std::cin), {}};
   const Json doc = Json::parse(in);
@@ -257,7 +300,7 @@ int main(int argc, char** argv) {
 #endif
   const std::string cmd = argc > 1 ? argv[1] : "";
   if (cmd != "generate" && cmd != "logits" && cmd != "tokenize" && cmd != "bench" &&
-      cmd != "batch") {
+      cmd != "batch" && cmd != "quantize" && cmd != "perplexity") {
     std::fputs(kUsage, stderr);
     return cmd == "--help" || cmd == "help" ? 0 : 2;
   }
@@ -266,7 +309,15 @@ int main(int argc, char** argv) {
     const std::string dir = a.str("model", "models/qwen2.5-0.5b");
     if (cmd == "tokenize") return cmd_tokenize(dir);
     ThreadPool pool(a.num("threads", ThreadPool::default_threads()));
-    Model model(dir, pool);
+    if (cmd == "quantize") {
+      std::printf("%s\n", quantize_model(dir, a.num("bits", 8), pool).c_str());
+      return 0;
+    }
+    const std::string quant = a.str("quant", "");
+    if (!quant.empty() && quant != "int8" && quant != "int4")
+      throw std::runtime_error("--quant must be int8 or int4");
+    Model model(dir, pool, quant.empty() ? "model.safetensors" : "model." + quant + ".safetensors");
+    if (cmd == "perplexity") return cmd_perplexity(a, dir, model);
     if (cmd == "batch") return cmd_batch(model);
     if (cmd == "bench") return cmd_bench(a, model);
     return cmd == "logits" ? cmd_logits(a, model) : cmd_generate(a, dir, model);

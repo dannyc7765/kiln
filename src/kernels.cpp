@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 #if defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
@@ -15,6 +16,38 @@ namespace kiln {
 static inline float bf16_to_f32(uint16_t v) { return std::bit_cast<float>(uint32_t(v) << 16); }
 static inline float widen(float v) { return v; }
 static inline float widen(uint16_t v) { return bf16_to_f32(v); }
+
+// Element k of a quantized row.
+static inline float dequantize(const uint8_t* row, DType t, size_t k) {
+  const uint8_t* group = row + k / kGroup * group_bytes(t);
+  float scale;
+  std::memcpy(&scale, group, 4);
+  const size_t i = k % kGroup;
+  const int q = t == DType::Q8 ? int8_t(group[4 + i])
+                               : int8_t(uint8_t(group[4 + i / 2] >> (i % 2 * 4) << 4)) >> 4;
+  return scale * float(q);
+}
+
+void quantize_row(const float* x, size_t cols, DType to, void* out) {
+  const int bits = to == DType::Q8 ? 8 : 4, lo = -(1 << (bits - 1)), hi = -lo - 1;
+  uint8_t* group = static_cast<uint8_t*>(out);
+  for (size_t g = 0; g < cols; g += kGroup, group += group_bytes(to)) {
+    // Map the largest-magnitude weight to the extra negative code, so all 2^bits levels are
+    // used. The scale is negative when that weight is positive. Searching for a scale with
+    // lower squared error did not improve perplexity (BENCHMARKS.md).
+    float extreme = 0;
+    for (size_t i = 0; i < kGroup; ++i)
+      if (std::fabs(x[g + i]) > std::fabs(extreme)) extreme = x[g + i];
+    const float scale = extreme / float(lo);
+    std::memset(group, 0, group_bytes(to));
+    std::memcpy(group, &scale, 4);
+    for (size_t i = 0; i < kGroup && scale != 0; ++i) {
+      const int q = std::clamp(int(std::lround(x[g + i] / scale)), lo, hi);
+      if (to == DType::Q8) group[4 + i] = uint8_t(q);
+      else group[4 + i / 2] |= uint8_t((q & 15) << (i % 2 * 4));
+    }
+  }
+}
 
 const char* simd_name() {
 #ifdef KILN_AVX2
@@ -83,6 +116,63 @@ static void tile(const W* w, size_t ldw, const float* x, size_t ldx, size_t cols
     }
 }
 
+// Eight quantized weights, starting at element k of a group, as unscaled floats.
+template <DType T>
+static inline __m256 load_q8(const uint8_t* q, size_t k) {
+  if constexpr (T == DType::Q8) {
+    __m128i v = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(q + k));
+    return _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(v));
+  } else {
+    // Eight nibbles fit one 32-bit word: broadcast it, shift each to the top of its lane,
+    // then sign-extend back down.
+    int32_t word;
+    std::memcpy(&word, q + k / 2, 4);
+    __m256i v = _mm256_sllv_epi32(_mm256_set1_epi32(word),
+                                  _mm256_setr_epi32(28, 24, 20, 16, 12, 8, 4, 0));
+    return _mm256_cvtepi32_ps(_mm256_srai_epi32(v, 28));
+  }
+}
+
+static void unpack_row(const uint8_t* row, DType t, size_t cols, float* out) {
+  auto run = [&]<DType T>() {
+    for (size_t g = 0; g < cols; g += kGroup, row += group_bytes(T))
+      for (size_t k = 0; k < kGroup; k += 8)
+        _mm256_storeu_ps(out + g + k,
+                         _mm256_mul_ps(load_q8<T>(row + 4, k),
+                                       _mm256_broadcast_ss(reinterpret_cast<const float*>(row))));
+  };
+  if (t == DType::Q8) run.template operator()<DType::Q8>();
+  else run.template operator()<DType::Q4>();
+}
+
+// The same tile for quantized rows. The scale is applied to the weights rather than to a
+// per-group sum, which keeps one accumulator per output and costs one multiply per row,
+// shared by all NR inputs.
+template <int MR, int NR, DType T>
+static void tile_q(const uint8_t* w, size_t ldw, const float* x, size_t ldx, size_t cols,
+                   float* y, size_t ldy) {
+  constexpr size_t gb = group_bytes(T);
+  __m256 acc[MR][NR];
+  for (auto& row : acc)
+    for (auto& a : row) a = _mm256_setzero_ps();
+  for (size_t g = 0; g < cols / kGroup; ++g) {
+    for (size_t k = 0; k < kGroup; k += 8) {
+      for (int i = 0; i < MR; ++i) {
+        const uint8_t* group = w + i * ldw + g * gb;
+        __m256 wv = _mm256_mul_ps(load_q8<T>(group + 4, k),
+                                  _mm256_broadcast_ss(reinterpret_cast<const float*>(group)));
+        for (int j = 0; j < NR; ++j)
+          acc[i][j] = _mm256_fmadd_ps(wv, load8(x + j * ldx + g * kGroup + k), acc[i][j]);
+      }
+    }
+    // Each row is a separate stream of 20 or 36 byte groups; fetch well ahead.
+    for (int i = 0; i < MR; ++i)
+      _mm_prefetch(reinterpret_cast<const char*>(w + i * ldw + g * gb + 512), _MM_HINT_T0);
+  }
+  for (int i = 0; i < MR; ++i)
+    for (int j = 0; j < NR; ++j) y[j * ldy + i] = hsum(acc[i][j]);
+}
+
 float dot(const float* a, const float* b, size_t n) {
   float out;
   tile<1, 1>(a, n, b, n, n, &out, 1);
@@ -149,6 +239,10 @@ void silu_mul(const float* gate, const float* up, size_t n, float* out) {
 
 #else  // scalar fallback
 
+static void unpack_row(const uint8_t* row, DType t, size_t cols, float* out) {
+  for (size_t k = 0; k < cols; ++k) out[k] = dequantize(row, t, k);
+}
+
 template <int MR, int NR, class W>
 static void tile(const W* w, size_t ldw, const float* x, size_t ldx, size_t cols, float* y,
                  size_t ldy) {
@@ -156,6 +250,17 @@ static void tile(const W* w, size_t ldw, const float* x, size_t ldx, size_t cols
     for (int j = 0; j < NR; ++j) {
       float s = 0;
       for (size_t k = 0; k < cols; ++k) s += widen(w[i * ldw + k]) * x[j * ldx + k];
+      y[j * ldy + i] = s;
+    }
+}
+
+template <int MR, int NR, DType T>
+static void tile_q(const uint8_t* w, size_t ldw, const float* x, size_t ldx, size_t cols,
+                   float* y, size_t ldy) {
+  for (int i = 0; i < MR; ++i)
+    for (int j = 0; j < NR; ++j) {
+      float s = 0;
+      for (size_t k = 0; k < cols; ++k) s += dequantize(w + i * ldw, T, k) * x[j * ldx + k];
       y[j * ldy + i] = s;
     }
 }
@@ -191,15 +296,24 @@ void rms_norm(const float* x, const float* weight, float eps, size_t n, float* o
 // Rows [r0, r1) for all n tokens. Tokens are the outer loop so a group of three inputs
 // stays in L1 while the weight rows stream past; the caller keeps r1 - r0 small enough
 // for those rows to stay in L2 across token groups.
-template <class W>
-static void linear_rows(const W* w, size_t rows, size_t cols, const float* x, size_t n, float* y,
-                        size_t r0, size_t r1) {
+template <DType T>
+static void linear_rows(const void* data, size_t rows, size_t cols, const float* x, size_t n,
+                        float* y, size_t r0, size_t r1) {
+  auto call = [&]<int MR, int NR>(size_t r, size_t t) {
+    const float* xt = x + t * cols;
+    float* yt = y + t * rows + r;
+    const uint8_t* w = static_cast<const uint8_t*>(data) + r * row_bytes(T, cols);
+    if constexpr (T == DType::BF16)
+      tile<MR, NR>(reinterpret_cast<const uint16_t*>(w), cols, xt, cols, cols, yt, rows);
+    else if constexpr (T == DType::F32)
+      tile<MR, NR>(reinterpret_cast<const float*>(w), cols, xt, cols, cols, yt, rows);
+    else
+      tile_q<MR, NR, T>(w, row_bytes(T, cols), xt, cols, cols, yt, rows);
+  };
   auto columns = [&]<int NR>(size_t t) {
     size_t r = r0;
-    for (; r + 4 <= r1; r += 4)
-      tile<4, NR>(w + r * cols, cols, x + t * cols, cols, cols, y + t * rows + r, rows);
-    for (; r < r1; ++r)
-      tile<1, NR>(w + r * cols, cols, x + t * cols, cols, cols, y + t * rows + r, rows);
+    for (; r + 4 <= r1; r += 4) call.template operator()<4, NR>(r, t);
+    for (; r < r1; ++r) call.template operator()<1, NR>(r, t);
   };
   size_t t = 0;
   for (; t + 3 <= n; t += 3) columns.template operator()<3>(t);
@@ -207,16 +321,34 @@ static void linear_rows(const W* w, size_t rows, size_t cols, const float* x, si
   if (n - t == 1) columns.template operator()<1>(t);
 }
 
+// Prefill path for quantized weights. Unpacking costs more than the multiply-add it feeds, so
+// unpack four rows once and reuse them for every token. The products and their order are
+// those of tile_q, so the results are the same bits.
+static void linear_rows_unpacked(const Matrix& w, const float* x, size_t n, float* y, size_t r0,
+                                 size_t r1) {
+  thread_local std::vector<float> buf;
+  if (buf.size() < 4 * w.cols) buf.resize(4 * w.cols);
+  const size_t stride = row_bytes(w.dtype, w.cols);
+  for (size_t r = r0; r < r1; r += 4) {
+    const size_t m = std::min<size_t>(4, r1 - r);
+    for (size_t i = 0; i < m; ++i)
+      unpack_row(static_cast<const uint8_t*>(w.data) + (r + i) * stride, w.dtype, w.cols,
+                 &buf[i * w.cols]);
+    linear_rows<DType::F32>(buf.data(), w.rows, w.cols, x, n, y + r, 0, m);
+  }
+}
+
 void linear(ThreadPool& pool, const Matrix& w, const float* bias, const float* x, size_t n,
             float* y) {
   // About 128 KiB of weights per chunk: a quarter of a Zen 3 L2.
-  const size_t row_bytes = w.cols * dtype_size(w.dtype);
-  const size_t grain = std::max<size_t>(4, ((128u << 10) / row_bytes) & ~size_t(3));
+  const size_t grain =
+      std::max<size_t>(4, ((128u << 10) / row_bytes(w.dtype, w.cols)) & ~size_t(3));
+  const auto rows = w.dtype == DType::BF16 ? linear_rows<DType::BF16>
+                    : w.dtype == DType::Q8 ? linear_rows<DType::Q8>
+                    : w.dtype == DType::Q4 ? linear_rows<DType::Q4> : linear_rows<DType::F32>;
   pool.parallel_for(w.rows, grain, [&](size_t r0, size_t r1) {
-    if (w.dtype == DType::BF16)
-      linear_rows(static_cast<const uint16_t*>(w.data), w.rows, w.cols, x, n, y, r0, r1);
-    else
-      linear_rows(static_cast<const float*>(w.data), w.rows, w.cols, x, n, y, r0, r1);
+    if (is_quantized(w.dtype) && n > 3) linear_rows_unpacked(w, x, n, y, r0, r1);
+    else rows(w.data, w.rows, w.cols, x, n, y, r0, r1);
     if (bias)
       for (size_t t = 0; t < n; ++t)
         for (size_t r = r0; r < r1; ++r) y[t * w.rows + r] += bias[r];
@@ -226,6 +358,9 @@ void linear(ThreadPool& pool, const Matrix& w, const float* bias, const float* x
 void copy_row(const Matrix& w, size_t row, float* out) {
   if (w.dtype == DType::F32) {
     std::memcpy(out, static_cast<const float*>(w.data) + row * w.cols, w.cols * sizeof(float));
+  } else if (is_quantized(w.dtype)) {
+    const uint8_t* src = static_cast<const uint8_t*>(w.data) + row * row_bytes(w.dtype, w.cols);
+    for (size_t i = 0; i < w.cols; ++i) out[i] = dequantize(src, w.dtype, i);
   } else {
     const uint16_t* src = static_cast<const uint16_t*>(w.data) + row * w.cols;
     for (size_t i = 0; i < w.cols; ++i) out[i] = bf16_to_f32(src[i]);

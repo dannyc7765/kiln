@@ -81,6 +81,23 @@ prefix.
 Because the kernels are bit-identical across batch shapes, the tests require every request to match
 the Hugging Face tokens exactly through batching, chunking and preemption.
 
+## Quantization: weight-only groups of 32, converted offline
+
+The task asked for weight-only quantization, and it targets the bottleneck that matters at small
+batch sizes: bytes of weights per token. Groups of 32 with an f32 scale cost 1.125 bytes per weight
+at int8 and 0.625 at int4. Groups are stored inline (scale, then codes), so each row is one
+sequential stream. The quantized kernel applies the scale to the weights before the multiply-add.
+That keeps one accumulator per output, so quantized models keep the bit-identical guarantee across
+batch shapes.
+
+Conversion is a separate command that writes a safetensors file with two custom dtypes. Loading
+stays a zero-copy mmap, and the peak memory figures are not inflated by a bf16 copy kept alive while
+converting.
+
+What it does not do, and the measured cost: llama.cpp also quantizes activations and uses integer
+dot products (`vpmaddubsw`), which makes its q4_0 1.5x faster at batch 1. That breaks the
+f32-arithmetic design, so it would be a separate kernel family. It is the next step for speed.
+
 ## KV cache in f32
 
 Keys and values are stored in f32, which keeps cached and uncached results bit-identical. For Qwen

@@ -3,6 +3,7 @@
     python bench/run.py kiln        # about a minute per engine
     python bench/run.py llama.cpp
     python bench/run.py transformers
+    python bench/run.py kiln-int8   # and kiln-int4, llama.cpp-q8_0, llama.cpp-q4_0
     python bench/charts.py
 
 Run one engine at a time on an otherwise idle machine: each uses all physical cores.
@@ -75,24 +76,24 @@ def summarize(batch, prompt, prefills, steps, decode_rates, peak) -> dict:
     return row
 
 
-def bench_kiln():
+def bench_kiln(*flags):
     exe = next(p for p in (ROOT / "build/kiln.exe", ROOT / "build/kiln") if p.exists())
     for batch, prompt in GRID:
         out, peak = run([exe, "bench", "--model", ROOT / "models" / MODEL, "--batch", batch,
                          "--prompt-len", prompt, "--n", GEN + 1, "--repeat", REPEATS,
-                         "--threads", THREADS])
+                         "--threads", THREADS, *flags])
         runs = [json.loads(line) for line in out.splitlines()]
         yield summarize(batch, prompt, [r["prefill_s"] for r in runs],
                         [s for r in runs for s in r["steps_s"]],
                         [batch * GEN / sum(r["steps_s"]) for r in runs], peak)
 
 
-def bench_llama():
+def bench_llama(quant="fp16"):
     exe = next(p for p in (LLAMA / "llama-batched-bench.exe", LLAMA / "llama-batched-bench")
                if p.exists())
     for batch, prompt in GRID:
         # The tool has no repeat option, but accepts the same batch size several times.
-        out, peak = run([exe, "-m", ROOT / "baselines" / f"{MODEL}-fp16.gguf",
+        out, peak = run([exe, "-m", ROOT / "baselines" / f"{MODEL}-{quant}.gguf",
                          "-c", batch * (prompt + GEN), "-b", 2048, "-ub", 512, "-npp", prompt,
                          "-ntg", GEN, "-npl", ",".join([str(batch)] * REPEATS), "-t", THREADS,
                          "-tb", THREADS, "--output-format", "jsonl"])
@@ -132,6 +133,10 @@ def bench_transformers():
 ENGINES = {
     "kiln": (bench_kiln, "bf16 weights, f32 arithmetic"),
     "llama.cpp": (bench_llama, "f16 GGUF, build b13581"),
+    "kiln-int8": (lambda: bench_kiln("--quant", "int8"), "int8 weights, f32 arithmetic"),
+    "kiln-int4": (lambda: bench_kiln("--quant", "int4"), "int4 weights; output layer and down_proj int8"),
+    "llama.cpp-q8_0": (lambda: bench_llama("q8_0"), "q8_0 GGUF, build b13581"),
+    "llama.cpp-q4_0": (lambda: bench_llama("q4_0"), "q4_0 GGUF, build b13581"),
     "transformers": (bench_transformers, "f32, PyTorch CPU"),
 }
 

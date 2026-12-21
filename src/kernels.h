@@ -29,7 +29,10 @@ void axpy(float a, const float* x, float* y, size_t n);     // y += a * x
 void softmax(float* x, size_t n);                           // in place
 void rms_norm(const float* x, const float* weight, float eps, size_t n, float* out);
 void silu_mul(const float* gate, const float* up, size_t n, float* out);  // silu(gate) * up
-void copy_row(const Matrix& w, size_t row, float* out);     // widens to f32
+void copy_row(const Matrix& w, size_t row, float* out);     // converts to f32
+// Symmetric quantization with one scale per group: q = round(x / scale). cols must be a
+// multiple of kGroup; out holds row_bytes(to, cols) bytes.
+void quantize_row(const float* x, size_t cols, DType to, void* out);
 
 const char* simd_name();
 

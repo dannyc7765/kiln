@@ -74,6 +74,44 @@ static void test_linear() {
   }
 }
 
+static void test_quantized_linear() {
+  ThreadPool one(1), many(4);
+  const size_t rows = 11, cols = 96, n = 5;
+  std::vector<float> w = randn(rows * cols, 6), x = randn(n * cols, 7);
+  std::fill_n(&w[kGroup], kGroup, 0.0f);  // an all-zero group must not divide by zero
+  for (DType t : {DType::Q8, DType::Q4}) {
+    const size_t stride = row_bytes(t, cols);
+    std::vector<uint8_t> q(rows * stride);
+    for (size_t r = 0; r < rows; ++r) quantize_row(&w[r * cols], cols, t, &q[r * stride]);
+    const Matrix m{t, rows, cols, q.data()};
+    std::vector<float> back(rows * cols), a(n * rows), b(n * rows);
+    for (size_t r = 0; r < rows; ++r) copy_row(m, r, &back[r * cols]);
+    for (size_t g = 0; g < w.size(); g += kGroup) {
+      float big = 0;
+      for (size_t i = 0; i < kGroup; ++i) big = std::max(big, std::fabs(w[g + i]));
+      const float step = big / (t == DType::Q8 ? 128 : 8);
+      float worst = 0, square = 0;
+      for (size_t i = 0; i < kGroup; ++i) {
+        const float e = std::fabs(back[g + i] - w[g + i]);
+        worst = std::max(worst, e);
+        square += e * e;
+      }
+      // Half a step, or a full one for the largest positive code, which is clamped.
+      CHECK(worst <= step * 1.001f);
+      CHECK(square <= float(kGroup) * step * step / 4);
+    }
+    linear(many, m, nullptr, x.data(), n, a.data());
+    for (size_t i = 0; i < n; ++i) linear(one, m, nullptr, &x[i * cols], 1, &b[i * rows]);
+    CHECK(a == b);
+    for (size_t i = 0; i < n; ++i)
+      for (size_t r = 0; r < rows; ++r) {
+        double ref = 0;
+        for (size_t k = 0; k < cols; ++k) ref += double(back[r * cols + k]) * x[i * cols + k];
+        CHECK(std::fabs(ref - a[i * rows + r]) < 1e-4);
+      }
+  }
+}
+
 static void test_vector_ops() {
   for (size_t n : {1, 7, 8, 9, 31, 100}) {
     std::vector<float> x = randn(n, 4), p = x;
@@ -211,6 +249,7 @@ static void test_paged_cache() {
 int main() {
   test_paged_cache();
   test_linear();
+  test_quantized_linear();
   test_vector_ops();
   test_threadpool();
   test_json();
