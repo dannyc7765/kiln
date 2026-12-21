@@ -127,77 +127,110 @@ void Model::rope(float* x, size_t pos) const {
   }
 }
 
-void Model::attention(const Layer& l, const float* x, size_t n, float* out) {
+void Model::attention(const Layer& l, size_t layer, size_t n) {
   const size_t hd = cfg_.head_dim, H = cfg_.heads, KH = cfg_.kv_heads, group = H / KH;
-  std::vector<float> q(n * H * hd), k(n * KH * hd), v(n * KH * hd), ctx(n * H * hd);
-  linear(pool_, l.q, l.qb, x, n, q.data());
-  linear(pool_, l.k, l.kb, x, n, k.data());
-  linear(pool_, l.v, l.vb, x, n, v.data());
+  linear(pool_, l.q, l.qb, h_.data(), n, q_.data());
+  linear(pool_, l.k, l.kb, h_.data(), n, k_.data());
+  linear(pool_, l.v, l.vb, h_.data(), n, v_.data());
   pool_.parallel_for(n, 8, [&](size_t b, size_t e) {
     for (size_t t = b; t < e; ++t) {
-      for (size_t h = 0; h < H; ++h) rope(&q[(t * H + h) * hd], t);
-      for (size_t h = 0; h < KH; ++h) rope(&k[(t * KH + h) * hd], t);
+      auto [kv, pos] = slots_[t];
+      for (size_t h = 0; h < H; ++h) rope(&q_[(t * H + h) * hd], pos);
+      for (size_t h = 0; h < KH; ++h) {
+        const size_t src = (t * KH + h) * hd;
+        rope(&k_[src], pos);
+        std::copy_n(&k_[src], hd, kv->key(layer, h, pos));
+        std::copy_n(&v_[src], hd, kv->value(layer, h, pos));
+      }
     }
   });
 
+  // Every key this pass needs is now cached, including those of its own earlier tokens.
   const float scale = 1.0f / std::sqrt(float(hd));
   pool_.parallel_for(n * H, 4, [&](size_t b, size_t e) {
-    std::vector<float> score(n);
+    thread_local std::vector<float> score;
     for (size_t i = b; i < e; ++i) {
-      const size_t t = i / H, h = i % H, kh = h / group;
-      const float* qv = &q[i * hd];
-      float* c = &ctx[i * hd];
-      for (size_t s = 0; s <= t; ++s) score[s] = dot(qv, &k[(s * KH + kh) * hd], hd) * scale;
-      softmax(score.data(), t + 1);
-      std::fill(c, c + hd, 0.0f);
-      for (size_t s = 0; s <= t; ++s) axpy(score[s], &v[(s * KH + kh) * hd], c, hd);
+      const auto [kv, pos] = slots_[i / H];
+      const size_t kh = i % H / group, len = pos + 1;
+      const float *q = &q_[i * hd], *keys = kv->key(layer, kh, 0), *vals = kv->value(layer, kh, 0);
+      if (score.size() < len) score.resize(len * 2);
+      for (size_t s = 0; s < len; ++s) score[s] = dot(q, keys + s * hd, hd) * scale;
+      softmax(score.data(), len);
+      float* c = &ctx_[i * hd];
+      std::fill_n(c, hd, 0.0f);
+      for (size_t s = 0; s < len; ++s) axpy(score[s], vals + s * hd, c, hd);
     }
   });
-  linear(pool_, l.o, nullptr, ctx.data(), n, out);
+  linear(pool_, l.o, nullptr, ctx_.data(), n, r_.data());
 }
 
-void Model::mlp(const Layer& l, const float* x, size_t n, float* out) {
+void Model::mlp(const Layer& l, size_t n) {
   const size_t m = cfg_.intermediate;
-  std::vector<float> gate(n * m), up(n * m);
-  linear(pool_, l.gate, nullptr, x, n, gate.data());
-  linear(pool_, l.up, nullptr, x, n, up.data());
+  linear(pool_, l.gate, nullptr, h_.data(), n, gate_.data());
+  linear(pool_, l.up, nullptr, h_.data(), n, up_.data());
   pool_.parallel_for(n, 1, [&](size_t b, size_t e) {
-    for (size_t t = b; t < e; ++t) silu_mul(&gate[t * m], &up[t * m], m, &gate[t * m]);
+    for (size_t t = b; t < e; ++t) silu_mul(&gate_[t * m], &up_[t * m], m, &gate_[t * m]);
   });
-  linear(pool_, l.down, nullptr, gate.data(), n, out);
+  linear(pool_, l.down, nullptr, gate_.data(), n, r_.data());
 }
 
-std::vector<float> Model::forward(const std::vector<int>& tokens, bool all_logits) {
-  const size_t n = tokens.size(), d = cfg_.hidden;
-  if (n == 0) throw std::runtime_error("forward: empty input");
-  if (n > cfg_.max_positions) throw std::runtime_error("forward: sequence too long");
-  std::vector<float> x(n * d), h(n * d), r(n * d);
-  for (size_t t = 0; t < n; ++t) {
-    if (tokens[t] < 0 || size_t(tokens[t]) >= cfg_.vocab_size)
-      throw std::runtime_error("forward: token id out of range");
-    copy_row(embed_, size_t(tokens[t]), &x[t * d]);
+const float* Model::forward(std::span<const Segment> segments, bool all_logits) {
+  const size_t d = cfg_.hidden;
+  // Validate everything first, so that a bad request leaves no cache half-updated.
+  slots_.clear();
+  for (const Segment& s : segments) {
+    if (s.n == 0) throw std::runtime_error("forward: empty segment");
+    if (s.kv->size() + s.n > std::min(s.kv->capacity(), cfg_.max_positions))
+      throw std::runtime_error("forward: sequence too long");
+    for (size_t i = 0; i < s.n; ++i) {
+      if (s.tokens[i] < 0 || size_t(s.tokens[i]) >= cfg_.vocab_size)
+        throw std::runtime_error("forward: token id out of range");
+      slots_.push_back({s.kv, s.kv->size() + i});
+    }
   }
+  const size_t n = slots_.size();
+  if (n == 0) throw std::runtime_error("forward: empty batch");
+
+  auto reserve = [](std::vector<float>& v, size_t size) { if (v.size() < size) v.resize(size); };
+  for (auto* v : {&x_, &h_, &r_}) reserve(*v, n * d);
+  for (auto* v : {&q_, &ctx_}) reserve(*v, n * cfg_.heads * cfg_.head_dim);
+  for (auto* v : {&k_, &v_}) reserve(*v, n * cfg_.kv_heads * cfg_.head_dim);
+  for (auto* v : {&gate_, &up_}) reserve(*v, n * cfg_.intermediate);
+
+  size_t t = 0;
+  for (const Segment& s : segments)
+    for (size_t i = 0; i < s.n; ++i) copy_row(embed_, size_t(s.tokens[i]), &x_[t++ * d]);
 
   auto norm = [&](const float* w) {
     pool_.parallel_for(n, 8, [&](size_t b, size_t e) {
-      for (size_t t = b; t < e; ++t) rms_norm(&x[t * d], w, cfg_.norm_eps, d, &h[t * d]);
+      for (size_t i = b; i < e; ++i) rms_norm(&x_[i * d], w, cfg_.norm_eps, d, &h_[i * d]);
     });
   };
-  auto residual = [&] { for (size_t i = 0; i < n * d; ++i) x[i] += r[i]; };
-  for (const Layer& l : layers_) {
-    norm(l.input_norm);
-    attention(l, h.data(), n, r.data());
+  auto residual = [&] { for (size_t i = 0; i < n * d; ++i) x_[i] += r_[i]; };
+  for (size_t i = 0; i < layers_.size(); ++i) {
+    norm(layers_[i].input_norm);
+    attention(layers_[i], i, n);
     residual();
-    norm(l.post_norm);
-    mlp(l, h.data(), n, r.data());
+    norm(layers_[i].post_norm);
+    mlp(layers_[i], n);
     residual();
   }
   norm(final_norm_);
 
-  const size_t first = all_logits ? 0 : n - 1;
-  std::vector<float> logits((n - first) * cfg_.vocab_size);
-  linear(pool_, lm_head_, nullptr, &h[first * d], n - first, logits.data());
-  return logits;
+  // The output layer is over a quarter of Qwen's weights, so skip rows nobody reads.
+  size_t rows = n;
+  if (!all_logits) {
+    rows = 0;
+    t = 0;
+    for (const Segment& s : segments) {
+      t += s.n;
+      std::copy_n(&h_[(t - 1) * d], d, &h_[rows++ * d]);
+    }
+  }
+  reserve(logits_, rows * cfg_.vocab_size);
+  linear(pool_, lm_head_, nullptr, h_.data(), rows, logits_.data());
+  for (const Segment& s : segments) s.kv->advance(s.n);
+  return logits_.data();
 }
 
 int argmax(const float* x, size_t n) { return int(std::max_element(x, x + n) - x); }

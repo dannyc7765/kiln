@@ -33,10 +33,12 @@ static const char* kUsage = R"(usage: kiln <command> [options]
       --prompt TEXT | --ids 1,2,3    the input
       --chat                         wrap --prompt in the ChatML template
       --n N                          tokens to generate (default 64)
+      --no-cache                     recompute the whole sequence for every token
       --ignore-eos                   keep going past end-of-sequence
-      --json                         print ids and timings instead of text
+      --json                         print ids and the time of each token instead of text
   logits     write logits for every input position as raw little-endian f32
       --ids 1,2,3  --out FILE
+      --chunk N                      feed the input N tokens at a time through the KV cache
   tokenize   JSON array of strings on stdin -> JSON array of {ids, text}
 
   common:  --model DIR (default models/qwen2.5-0.5b)   --threads N
@@ -55,8 +57,8 @@ struct Args {
 };
 
 static Args parse_args(int argc, char** argv) {
-  const std::vector<std::string> flags = {"chat", "ignore-eos", "json"};
-  const std::vector<std::string> values = {"prompt", "ids", "n", "out", "model", "threads"};
+  const std::vector<std::string> flags = {"chat", "ignore-eos", "json", "no-cache"};
+  const std::vector<std::string> values = {"prompt", "ids", "n", "out", "chunk", "model", "threads"};
   Args a;
   for (int i = 2; i < argc; ++i) {
     std::string k = argv[i];
@@ -102,10 +104,16 @@ static int cmd_tokenize(const std::string& dir) {
 }
 
 static int cmd_logits(const Args& a, Model& model) {
-  std::vector<float> logits = model.forward(parse_ids(a.str("ids", "")), true);
+  const std::vector<int> ids = parse_ids(a.str("ids", ""));
+  const size_t chunk = size_t(std::max(1, a.num("chunk", int(ids.size()))));
+  KVCache kv(model.config(), ids.size());
   std::ofstream f(a.str("out", "logits.bin"), std::ios::binary);
-  f.write(reinterpret_cast<const char*>(logits.data()),
-          std::streamsize(logits.size() * sizeof(float)));
+  for (size_t i = 0; i < ids.size(); i += chunk) {
+    const Segment seg{&ids[i], std::min(chunk, ids.size() - i), &kv};
+    const float* logits = model.forward({&seg, 1}, true);
+    f.write(reinterpret_cast<const char*>(logits),
+            std::streamsize(seg.n * model.config().vocab_size * sizeof(float)));
+  }
   if (!f.flush()) throw std::runtime_error("cannot write logits");
   return 0;
 }
@@ -124,12 +132,16 @@ static int cmd_generate(const Args& a, const std::string& dir, Model& model) {
   const auto& eos = model.config().eos;
   std::vector<int> out;
   std::string pending;
-  double first = 0;
+  std::vector<double> at;  // seconds from the start to each token
+  const int n = std::max(0, a.num("n", 64));
+  const bool cached = !a.has("no-cache");
+  KVCache kv(model.config(), ids.size() + size_t(n));
   const auto start = Clock::now();
-  for (int i = 0, n = a.num("n", 64); i < n; ++i) {
-    std::vector<float> logits = model.forward(ids);
-    int next = argmax(logits.data(), logits.size());
-    if (i == 0) first = seconds_since(start);
+  for (int i = 0; i < n; ++i) {
+    if (!cached) kv.truncate(0);
+    const Segment seg{&ids[kv.size()], ids.size() - kv.size(), &kv};
+    int next = argmax(model.forward({&seg, 1}), model.config().vocab_size);
+    at.push_back(seconds_since(start));
     if (!a.has("ignore-eos") && std::count(eos.begin(), eos.end(), next)) break;
     ids.push_back(next);
     out.push_back(next);
@@ -141,14 +153,15 @@ static int cmd_generate(const Args& a, const std::string& dir, Model& model) {
       pending.erase(0, ready);
     }
   }
-  const double total = seconds_since(start);
+  const double first = at.empty() ? 0 : at.front(), total = at.empty() ? 0 : at.back();
   if (json) {
-    std::printf("{\"ids\":%s,\"ttft_s\":%.6f,\"total_s\":%.6f}\n", ids_json(out).c_str(), first,
-                total);
+    std::printf("{\"ids\":%s,\"at_s\":[", ids_json(out).c_str());
+    for (size_t i = 0; i < at.size(); ++i) std::printf("%s%.6f", i ? "," : "", at[i]);
+    std::printf("]}\n");
   } else {
     std::fwrite(pending.data(), 1, pending.size(), stdout);
     std::fprintf(stderr, "\n[%zu tokens, first %.0f ms, %.1f tok/s after, %s]\n", out.size(),
-                 first * 1e3, out.size() > 1 ? double(out.size() - 1) / (total - first) : 0.0,
+                 first * 1e3, at.size() > 1 ? double(at.size() - 1) / (total - first) : 0.0,
                  simd_name());
   }
   return 0;

@@ -35,6 +35,25 @@ def test_greedy_matches_token_for_token(kiln, model_dir, ref, prompt):
     assert out["ids"] == ref[prompt]["greedy"].tolist()
 
 
+def test_cache_is_bit_identical(kiln, model_dir, ref, tmp_path):
+    """Feeding the prompt in pieces through the cache must not change a single bit."""
+    ids = csv(ref["code"]["ids"])
+    whole = tmp_path / "whole.bin"
+    kiln("logits", "--model", model_dir, "--ids", ids, "--out", whole)
+    for chunk in (1, 5):
+        pieces = tmp_path / f"chunk{chunk}.bin"
+        kiln("logits", "--model", model_dir, "--ids", ids, "--out", pieces, "--chunk", chunk)
+        assert pieces.read_bytes() == whole.read_bytes()
+
+
+def test_cached_generation_matches_uncached(kiln, model_dir, ref):
+    args = ("generate", "--model", model_dir, "--ids", csv(ref["code"]["ids"]), "--n", N_NEW,
+            "--ignore-eos", "--json")
+    cached, uncached = json.loads(kiln(*args)), json.loads(kiln(*args, "--no-cache"))
+    assert cached["ids"] == uncached["ids"]
+    assert cached["at_s"][-1] < uncached["at_s"][-1]
+
+
 def test_stops_at_eos(kiln, model_dir, ref):
     eos = json.loads((model_dir / "generation_config.json").read_text())["eos_token_id"]
     eos = eos if isinstance(eos, list) else [eos]
