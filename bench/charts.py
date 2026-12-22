@@ -1,4 +1,9 @@
-"""Draw docs/img/*.png and fill in the BENCHMARKS.md table from bench/results/*.json."""
+"""Draw docs/img/*.png and fill in the BENCHMARKS.md table from bench/results/*.json.
+
+Each engine was run in several configurations (bench/run.py, ENGINES). Every figure here is the
+engine's fastest configuration for that cell and metric: prefill and time to first token come
+from the configuration with the fastest prefill, and decode, step latency and memory from the one
+with the fastest decode. The table names both configurations."""
 import json
 import pathlib
 
@@ -14,13 +19,49 @@ plt.rcParams.update({"font.family": "sans-serif", "font.size": 11, "text.color":
                      "axes.labelcolor": MUTED, "xtick.color": MUTED, "ytick.color": MUTED})
 
 
+# Every configuration of each engine family, as named in bench/results/.
+FAMILIES = {
+    "kiln": ["kiln", "kiln-t16"],
+    "kiln-int8": ["kiln-int8", "kiln-int8-t16"],
+    "kiln-int4": ["kiln-int4", "kiln-int4-t16"],
+    "llama.cpp": ["llama.cpp", "llama.cpp-tb16"],
+    "llama.cpp-q8_0": ["llama.cpp-q8_0", "llama.cpp-q8_0-tb16"],
+    "llama.cpp-q4_0": ["llama.cpp-q4_0", "llama.cpp-q4_0-tb16"],
+    "transformers": ["transformers", "transformers-t16", "transformers-eager",
+                     "transformers-eager-t16", "transformers-bf16"],
+}
+DESCRIPTION = {"kiln": "bf16 weights", "llama.cpp": "f16 GGUF, b13581",
+               "transformers": "PyTorch, f32 or bf16"}
+
+
+def setting(result: dict) -> str:
+    """A short label for one configuration, from the settings recorded in its result file."""
+    s = result["settings"]
+    if "threads_batch" in s:
+        return f"-tb {s['threads_batch']}"
+    if "dtype" in s:
+        return f"{s['dtype'].replace('float32', 'f32').replace('bfloat16', 'bf16')} {s['attention']} {s['threads']}t"
+    return f"{s['threads']}t"
+
+
+def best(family: str) -> dict:
+    """The family's rows, each made of its fastest configuration's prefill and decode figures."""
+    runs = [json.loads((ROOT / "bench" / "results" / f"{n}.json").read_text())
+            for n in FAMILIES[family]]
+    rows = []
+    for i, base in enumerate(runs[0]["rows"]):
+        pre = max(runs, key=lambda r: r["rows"][i]["prefill_tok_s"])
+        dec = max(runs, key=lambda r: r["rows"][i]["decode_tok_s"])
+        row = dict(dec["rows"][i])
+        row |= {k: pre["rows"][i][k] for k in ("prefill_tok_s", "ttft_ms")}
+        row |= {"prefill_from": setting(pre), "decode_from": setting(dec)}
+        assert (row["batch"], row["prompt"]) == (base["batch"], base["prompt"])
+        rows.append(row)
+    return {"config": DESCRIPTION.get(family, ""), "rows": rows}
+
+
 def load() -> dict:
-    out = {}
-    for name in COLORS:
-        path = ROOT / "bench" / "results" / f"{name}.json"
-        if path.exists():
-            out[name] = json.loads(path.read_text())
-    return out
+    return {name: best(name) for name in COLORS}
 
 
 def grouped_bars(data, keep, xkey, value, title, subtitle, xlabel, fmt, filename) -> None:
@@ -56,7 +97,7 @@ def formats_chart() -> None:
     res = {}
     for _, *names in pairs:
         for n in names:
-            res[n] = json.loads((ROOT / "bench" / "results" / f"{n}.json").read_text())
+            res[n] = best(n)
     fig, axes = plt.subplots(1, 2, figsize=(8.4, 4.4), dpi=160, sharey=False)
     for ax, (batch, prompt) in zip(axes, [(1, 128), (8, 128)]):
         for i, (engine, color) in enumerate([(1, COLORS["kiln"]), (2, COLORS["llama.cpp"])]):
@@ -77,7 +118,8 @@ def formats_chart() -> None:
     fig.suptitle("Decode throughput by weight format", x=0.02, y=0.98, ha="left", fontsize=14,
                  fontweight="bold")
     fig.text(0.02, 0.885, "Tokens per second, 128-token prompts; higher is better. "
-             "Qwen2.5-0.5B, Ryzen 7 5825U, 8 threads", ha="left", fontsize=10, color=MUTED)
+             "Qwen2.5-0.5B, Ryzen 7 5825U, fastest configuration of each", ha="left", fontsize=10,
+             color=MUTED)
     fig.legend(loc="lower center", ncols=2, frameon=False, fontsize=9, bbox_to_anchor=(0.5, 0))
     fig.subplots_adjust(left=0.02, right=0.98, top=0.78, bottom=0.17, wspace=0.08)
     fig.savefig(ROOT / "docs" / "img" / "formats.png")
@@ -86,7 +128,8 @@ def formats_chart() -> None:
 
 def write_table(data) -> None:
     lines = ["| Batch | Prompt | Engine | TTFT ms | Prefill tok/s | Decode tok/s (min to max) | "
-             "Step p50 / p99 ms | Peak MB |", "|--:|--:|---|--:|--:|--:|--:|--:|"]
+             "Step p50 / p99 ms | Peak MB | Fastest config: prefill / decode |",
+             "|--:|--:|---|--:|--:|--:|--:|--:|---|"]
     for i in range(len(next(iter(data.values()))["rows"])):
         for name, d in data.items():
             r = d["rows"][i]
@@ -94,7 +137,8 @@ def write_table(data) -> None:
             runs = r["decode_tok_s_all"]
             lines.append(f"| {r['batch']} | {r['prompt']} | {name} | {r['ttft_ms']:,.0f} | "
                          f"{r['prefill_tok_s']:.0f} | {r['decode_tok_s']:.1f} ({min(runs):.1f} to "
-                         f"{max(runs):.1f}) | {lat} | {r['peak_mb']:,.0f} |")
+                         f"{max(runs):.1f}) | {lat} | {r['peak_mb']:,.0f} | "
+                         f"{r['prefill_from']} / {r['decode_from']} |")
     path = ROOT / "BENCHMARKS.md"
     begin, end = "<!-- table:begin -->\n", "<!-- table:end -->"
     text = path.read_text(encoding="utf-8")
@@ -107,7 +151,7 @@ def main() -> None:
     data = load()
     write_table(data)
     formats_chart()
-    where = "Qwen2.5-0.5B, Ryzen 7 5825U, 8 threads"
+    where = "Qwen2.5-0.5B, Ryzen 7 5825U, fastest settings"
     grouped_bars(data, lambda r: r["prompt"] == 128, "batch", "decode_tok_s",
                  "Decode throughput by batch size",
                  f"Tokens per second, all sequences together; higher is better. {where}",

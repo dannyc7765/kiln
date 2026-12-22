@@ -1,7 +1,7 @@
 {"heads":7,"dim":64,"rows":[
- {"context":128,"unfused_us":12.06,"fused_us":6.25,"speedup":1.93,"fused_gb_s":10.5},
- {"context":512,"unfused_us":47.70,"fused_us":24.77,"speedup":1.93,"fused_gb_s":10.6},
- {"context":2048,"unfused_us":195.69,"fused_us":78.89,"speedup":2.48,"fused_gb_s":13.3},
- {"context":8192,"unfused_us":783.37,"fused_us":325.33,"speedup":2.41,"fused_gb_s":12.9},
- {"context":32768,"unfused_us":4587.49,"fused_us":1539.80,"speedup":2.98,"fused_gb_s":10.9}
+ {"context":128,"unfused_us":11.99,"fused_us":6.06,"speedup":1.98,"fused_gb_s":10.8},
+ {"context":512,"unfused_us":46.64,"fused_us":24.73,"speedup":1.89,"fused_gb_s":10.6},
+ {"context":2048,"unfused_us":194.18,"fused_us":80.25,"speedup":2.42,"fused_gb_s":13.1},
+ {"context":8192,"unfused_us":776.99,"fused_us":319.67,"speedup":2.43,"fused_gb_s":13.1},
+ {"context":32768,"unfused_us":4777.30,"fused_us":1542.51,"speedup":3.10,"fused_gb_s":10.9}
 ]}

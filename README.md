@@ -3,12 +3,13 @@
 **An LLM inference engine written from scratch in C++20 (no ML framework, BLAS or tokenizer library)
 that matches Hugging Face transformers token for token and keeps pace with llama.cpp on a laptop CPU.**
 
-![Decode throughput by batch size: kiln 207 tok/s, llama.cpp 193, transformers 22 at batch 8](docs/img/decode_throughput.png)
+![Decode throughput by batch size: kiln 193 tok/s, llama.cpp 174, transformers 31 at batch 8](docs/img/decode_throughput.png)
 
-Qwen2.5-0.5B on a Ryzen 7 5825U laptop. At equal 16-bit precision kiln decodes level with
-llama.cpp, prefills 28-42% faster, and decodes 9.6x faster than transformers at batch 8. At 4 bits
-llama.cpp is 1.4x faster at batch 1 (level at batch 8); [BENCHMARKS.md](BENCHMARKS.md) has every
-number, including that one.
+Qwen2.5-0.5B on a Ryzen 7 5825U laptop, every engine in its fastest configuration. At equal 16-bit
+precision kiln decodes level with llama.cpp up to batch 4 and 11% faster at batch 8, prefills 14-18%
+faster up to batch 4, and decodes 6.2x faster than transformers at batch 8. At 4 bits llama.cpp is
+faster: 1.4x at batch 1 and 1.1x at batch 8. [BENCHMARKS.md](BENCHMARKS.md) has every number,
+including those.
 
 ## What's inside
 
@@ -17,11 +18,11 @@ number, including that one.
 | **Correctness** | Greedy output identical to transformers; kernels bit-identical across batch shapes | max logit error 2e-4; 0 differences in 5,000 fuzzed tokenizations |
 | **KV cache** | Contiguous and paged caches behind one interface | 5.7x faster at 128 tokens |
 | **Paged KV cache** | PagedAttention-style 16-token blocks, refcounted, copy-on-write | 2.2x more concurrent sequences in the same memory |
-| **Continuous batching** | Chunked prefill, decode priority, preemption by recompute | 1.5x throughput, 3.6x lower median TTFT than static batching |
+| **Continuous batching** | Chunked prefill, decode priority, preemption by recompute | 1.5x throughput, 3.7x lower median TTFT than static batching |
 | **Quantization** | Weight-only int8/int4 in groups of 32, offline conversion | int8 lossless; int4 +9.7% perplexity at 45% of the memory |
-| **Fused attention** | Single pass, online softmax, grouped-query heads share K/V reads | 1.9-3.0x faster kernel; at 2k context, prefill time -20% and decode step -11% |
-| **Server** | OpenAI-compatible, SSE streaming, cancel on disconnect, metrics | 147 tok/s across 16 concurrent streams, 0 errors |
-| **Speculative decoding** | 0.5B draft for 1.5B target; exactly the target's greedy output | 1.31x, with a cost model of why not more |
+| **Fused attention** | Single pass, online softmax, grouped-query heads share K/V reads | 1.9-3.1x faster kernel; at 2k context, prefill time -19% and decode step -13% |
+| **Server** | OpenAI-compatible, SSE streaming, cancel on disconnect, metrics | 148 tok/s across 16 concurrent streams, 0 errors |
+| **Speculative decoding** | 0.5B draft for 1.5B target; exactly the target's greedy output | 1.29x, with a cost model of why not more |
 | **Tokenizer, JSON, safetensors, HTTP** | All written here | |
 
 About 3,500 lines of C++ in [src/](src/), checked by C++ unit tests and Python tests that compare
