@@ -19,9 +19,11 @@ warm-up. Tables show medians. TTFT is the prefill time of the whole batch. Step 
 96 decode steps, so p99 is close to the maximum. `llama-batched-bench` reports only totals, so it has
 no step percentiles. Peak memory is the process working set and includes mapped weights.
 
-**These are laptop numbers with a desktop session open.** Before each run 9 to 19% of the CPU was
-already busy, and engines ran one after another rather than interleaved. Read gaps under about 15%
-as a tie.
+**These are laptop numbers with a desktop session open.** Before each engine's run 2 to 3% of the
+CPU was already busy (9% before kiln int4), and engines ran one after another rather than
+interleaved. In the table below the three repeats of a cell agree within 8%. A few quantized cells
+spread more because one repeat was slower: up to 23% for llama.cpp q8_0 at batch 8 and 17% for kiln
+int4 at batch 1. Read gaps under about 10% as a tie.
 
 ## Results
 
@@ -32,41 +34,42 @@ as a tie.
 <!-- table:begin -->
 | Batch | Prompt | Engine | TTFT ms | Prefill tok/s | Decode tok/s (min to max) | Step p50 / p99 ms | Peak MB |
 |--:|--:|---|--:|--:|--:|--:|--:|
-| 1 | 32 | kiln | 151 | 212 | 20.0 (19.6 to 20.3) | 50 / 64 | 1,006 |
-| 1 | 32 | llama.cpp | 148 | 217 | 21.7 (20.5 to 23.7) | not reported | 1,076 |
-| 1 | 32 | transformers | 326 | 98 | 5.9 (5.4 to 6.3) | 166 / 243 | 2,419 |
-| 1 | 128 | kiln | 509 | 251 | 21.7 (17.3 to 21.7) | 47 / 81 | 1,014 |
-| 1 | 128 | llama.cpp | 527 | 243 | 19.8 (19.7 to 23.5) | not reported | 1,085 |
-| 1 | 128 | transformers | 635 | 202 | 6.4 (5.8 to 6.6) | 155 / 236 | 2,419 |
-| 1 | 512 | kiln | 2,073 | 247 | 24.6 (24.5 to 25.5) | 39 / 53 | 1,046 |
-| 1 | 512 | llama.cpp | 2,156 | 237 | 18.5 (18.3 to 19.8) | not reported | 1,124 |
-| 1 | 512 | transformers | 2,353 | 218 | 6.3 (5.1 to 7.1) | 160 / 252 | 2,479 |
-| 2 | 128 | kiln | 1,061 | 241 | 36.6 (34.0 to 42.0) | 53 / 77 | 1,026 |
-| 2 | 128 | llama.cpp | 967 | 265 | 47.3 (44.9 to 47.7) | not reported | 1,100 |
-| 2 | 128 | transformers | 1,029 | 249 | 19.9 (19.9 to 20.1) | 99 / 122 | 2,479 |
-| 4 | 128 | kiln | 1,872 | 273 | 88.2 (85.0 to 91.6) | 44 / 59 | 1,050 |
-| 4 | 128 | llama.cpp | 1,958 | 262 | 83.2 (71.2 to 97.8) | not reported | 1,131 |
-| 4 | 128 | transformers | 2,070 | 247 | 15.7 (15.5 to 15.7) | 253 / 310 | 2,479 |
-| 8 | 128 | kiln | 4,002 | 256 | 124.9 (120.5 to 125.2) | 63 / 85 | 1,098 |
-| 8 | 128 | llama.cpp | 4,128 | 248 | 127.1 (121.9 to 147.9) | not reported | 1,155 |
-| 8 | 128 | transformers | 4,013 | 255 | 17.2 (16.9 to 18.5) | 453 / 558 | 2,561 |
+| 1 | 32 | kiln | 73 | 441 | 29.2 (29.1 to 29.4) | 34 / 39 | 1,006 |
+| 1 | 32 | llama.cpp | 93 | 345 | 28.7 (28.4 to 28.9) | not reported | 1,076 |
+| 1 | 32 | transformers | 221 | 145 | 8.7 (8.6 to 8.7) | 115 / 124 | 2,420 |
+| 1 | 128 | kiln | 235 | 546 | 29.2 (29.2 to 29.2) | 34 / 38 | 1,014 |
+| 1 | 128 | llama.cpp | 321 | 399 | 28.5 (28.3 to 28.5) | not reported | 1,085 |
+| 1 | 128 | transformers | 437 | 293 | 8.2 (7.9 to 8.5) | 119 / 135 | 2,420 |
+| 1 | 512 | kiln | 959 | 534 | 28.1 (28.0 to 28.1) | 35 / 39 | 1,046 |
+| 1 | 512 | llama.cpp | 1,312 | 390 | 27.6 (26.4 to 27.8) | not reported | 1,124 |
+| 1 | 512 | transformers | 1,698 | 302 | 8.2 (7.9 to 8.3) | 121 / 134 | 2,467 |
+| 2 | 128 | kiln | 461 | 556 | 58.4 (58.3 to 58.5) | 34 / 37 | 1,026 |
+| 2 | 128 | llama.cpp | 647 | 396 | 56.0 (55.7 to 56.5) | not reported | 1,100 |
+| 2 | 128 | transformers | 737 | 347 | 24.9 (24.8 to 25.3) | 79 / 94 | 2,467 |
+| 4 | 128 | kiln | 915 | 559 | 114.8 (113.8 to 115.1) | 34 / 39 | 1,050 |
+| 4 | 128 | llama.cpp | 1,302 | 393 | 111.6 (111.2 to 111.9) | not reported | 1,131 |
+| 4 | 128 | transformers | 1,632 | 314 | 19.4 (19.3 to 19.4) | 204 / 228 | 2,471 |
+| 8 | 128 | kiln | 1,934 | 529 | 207.1 (196.7 to 208.7) | 38 / 49 | 1,098 |
+| 8 | 128 | llama.cpp | 2,634 | 389 | 193.3 (193.0 to 198.8) | not reported | 1,155 |
+| 8 | 128 | transformers | 3,239 | 316 | 21.6 (21.5 to 21.7) | 366 / 439 | 2,571 |
 <!-- table:end -->
 
 ## Reading the results
 
-- **Against llama.cpp it is a tie at equal precision.** Each engine wins some cells. Both read
-  16-bit weights and widen them in AVX2 kernels, so both hit the same memory limit. Two decode
-  gaps exceed the noise: llama.cpp is 29% faster at batch 2, and kiln is 33% faster after a 512-token
-  prompt. llama.cpp's larger advantage is not in this table: it ships quantized formats,
-  which kiln does not have yet, and those read far fewer bytes per token.
+- **Against llama.cpp at equal precision, kiln ties on decode and wins on prefill.** kiln's decode
+  is 2 to 7% ahead in every cell, inside the noise: both engines read 16-bit weights and widen them in
+  AVX2 kernels, so both hit the same memory limit. Prefill is not a tie. kiln is 28 to 42% faster in
+  every cell, so its time to first token is lower throughout (959 against 1,312 ms for a 512-token
+  prompt). I have not profiled llama.cpp to explain the gap. llama.cpp's advantage is at 4 bits; see
+  Quantization below.
 - **Batching is nearly free until arithmetic catches up.** At batch 1 a decode step streams about
   1 GB of weights to produce one token. At batch 8 the same stream serves eight, and throughput
-  rises about sixfold while the median step grows by about a third.
-- **transformers matches on large prefills and trails on decode.** It is level from 256 prompt tokens
-  up, and about half as fast at 32, where fixed overhead shows. Prefill is a large matrix multiply, which
-  PyTorch's backend does well. In decode it reads f32 weights, twice the bytes, and pays framework
-  overhead on each step. Its batch-2 result is faster than its batch-4 and batch-8 results; I have
-  not established why.
+  rises 7.1x while the median step grows by 13% (34 to 38 ms).
+- **transformers trails everywhere.** Its prefill runs at 33% of kiln's rate with a 32-token prompt
+  and at 54 to 62% from 128 tokens up, so fixed overhead matters most for short prompts. Its decode is
+  2.3 to 9.6x slower: it reads f32 weights, twice the bytes, and pays framework overhead on each step.
+  Its batch-2 decode (24.9 tok/s) is faster than its batch-4 and batch-8 results (19.4 and 21.6);
+  I have not established why.
 - **Memory:** kiln and llama.cpp are both dominated by the 1 GB of weights. The transformers figure
   is a high-water mark over a shared process and includes f32 weights.
 
@@ -76,10 +79,10 @@ as a tie.
 
 | New tokens | Cached | Recomputed | Speedup |
 |--:|--:|--:|--:|
-| 16 | 0.82 s | 1.75 s | 2.1x |
-| 32 | 1.44 s | 4.39 s | 3.0x |
-| 64 | 2.62 s | 13.23 s | 5.0x |
-| 128 | 5.02 s | 40.38 s | 8.0x |
+| 16 | 0.74 s | 1.31 s | 1.8x |
+| 32 | 1.28 s | 3.06 s | 2.4x |
+| 64 | 2.39 s | 8.35 s | 3.5x |
+| 128 | 4.60 s | 26.39 s | 5.7x |
 
 ## Paged KV cache
 
@@ -101,7 +104,9 @@ The gain depends on the workload: the further real outputs fall short of the cap
 contiguous reservation wastes.
 
 Speed cost (`python bench/paged_overhead.py`, batch 4, 256-token prompts, 4 interleaved runs each):
--0.3% per decode step and +2.5% on prefill. Both are inside the run-to-run spread.
++0.6% per decode step and -0.4% on prefill. Both are under 1%, but neither is noise: all four paged
+decode steps were slower than all four contiguous ones, and all four paged prefills were faster. I
+have not established the cause of either.
 
 ## Continuous batching
 
@@ -111,14 +116,14 @@ That rate is more than the machine can serve, so a queue builds up. Two runs eac
 
 | | Static | Continuous |
 |---|--:|--:|
-| Output tok/s | 51.0, 50.2 | **69.2, 67.1** |
-| Mean sequences decoding per step | 2.9 | 5.6 |
-| TTFT p50 | 13.6 s, 12.4 s | **5.6 s, 5.2 s** |
-| TTFT p99 | 32.2 s, 31.5 s | **16.1 s, 18.9 s** |
-| Time per output token p50 | **61 ms, 61 ms** | 87 ms, 100 ms |
-| Request latency p50 | 16.6 s, 15.4 s | **10.8 s, 11.2 s** |
+| Output tok/s | 74.1, 74.4 | **111.5, 112.3** |
+| Mean sequences decoding per step | 3.0 | 5.4 |
+| TTFT p50 | 8.9 s, 8.7 s | **2.5 s, 2.4 s** |
+| TTFT p99 | 19.0 s, 18.9 s | **6.6 s, 6.4 s** |
+| Time per output token p50 | **42 ms, 43 ms** | 53 ms, 53 ms |
+| Request latency p50 | 12.1 s, 11.9 s | **5.6 s, 5.5 s** |
 
-Continuous batching is about 1.35x faster because finished sequences are replaced at once. Static
+Continuous batching is about 1.5x faster because finished sequences are replaced at once. Static
 batching wins on time per output token: its batch drains, so each step carries less work, and no
 prompts are processed between decode steps. The static baseline is a favourable one, since its
 finished sequences drop out of the pass instead of being padded.
@@ -165,24 +170,33 @@ within noise, so the simpler rule shipped.
 
 | Weights | Decode tok/s, batch 1 | Decode tok/s, batch 8 | Prefill tok/s (512) | Peak MB, batch 1 |
 |---|--:|--:|--:|--:|
-| kiln bf16 | 22 | 125 | 247 | 1,014 |
-| kiln int8 | 39 | 122 | 241 | 582 |
-| kiln int4 | 45 | 130 | 240 | 456 |
-| llama.cpp f16 | 20 | 127 | 237 | 1,085 |
-| llama.cpp q8_0 | 43 | 143 | 248 | 621 |
-| llama.cpp q4_0 | 67 | 182 | 337 | 643 |
+| kiln bf16 | 29.2 | 207.1 | 534 | 1,014 |
+| kiln int8 | 44.6 | 212.7 | 349 | 583 |
+| kiln int4 | 55.3 | 212.8 | 354 | 456 |
+| llama.cpp f16 | 28.5 | 193.3 | 390 | 1,085 |
+| llama.cpp q8_0 | 54.8 | 154.7 | 257 | 621 |
+| llama.cpp q4_0 | 79.0 | 214.7 | 447 | 643 |
 
-At batch 1 int8 nearly halves the bytes per token and nearly doubles decode speed. int4 gains much
-less, because kiln's kernel stops being limited by memory: each weight is widened to f32 and
-multiplied in f32, about five instructions per eight weights. llama.cpp quantizes the activations
-to int8 as well and multiplies integers, 32 at a time, so its q4_0 is 1.5x faster at batch 1 and
-1.4x at batch 8. It also prefills faster. At batch 8, kiln's quantized formats are no faster than
-bf16, since the arithmetic is the same f32 work. kiln int4 uses the least memory: llama.cpp keeps a
-second, repacked copy of the q4_0 weights.
+The decode and memory columns use 128-token prompts; prefill uses a single 512-token prompt.
 
-The prefill numbers above already include one fix. At first, quantized prefill ran at 151 tok/s,
-because each group of three tokens unpacked the weights again. Four rows are now unpacked once per
-pass and reused for every token, with identical arithmetic: 225 to 240 tok/s.
+At batch 1 int8 cuts the bytes per token by 44% but makes decode only 1.5x faster. int4 adds another
+24%, much less than its byte savings, because kiln's kernel stops being limited by memory: each
+weight is widened to f32 and multiplied in f32, about five instructions per eight weights.
+llama.cpp quantizes the activations to int8 as well and multiplies integers, 32 at a time, so at
+batch 1 its q4_0 is 1.4x faster than kiln int4 and its q8_0 1.2x faster than kiln int8.
+
+At batch 8 the picture changes. All three kiln formats land at 207 to 213 tok/s, because the
+arithmetic is the same f32 work, so quantization buys kiln memory there, not speed. That ties
+llama.cpp's q4_0 (214.7) and beats its q8_0 (154.7, although its three repeats spread from 152 to
+187). On prefill kiln int8 beats q8_0 (349 against 257 tok/s), but int4 trails q4_0 (354 against
+447). kiln int4 uses the least memory: llama.cpp keeps a second, repacked copy of the q4_0 weights.
+
+Quantized prefill is about a third slower than bf16 (349 and 354 against 534 tok/s at 512 tokens).
+Prefill is compute-bound, and unpacking int8 or int4 groups most likely costs instructions that
+widening bf16 (a shift) does not; I have not profiled it. These numbers include one fix: quantized
+prefill once unpacked the weights again for each group of three tokens, and now unpacks four rows
+once per pass and reuses them for every token, with identical arithmetic. The before-fix figure,
+151 tok/s, is a historical measurement from an earlier run that the current code can't reproduce.
 
 ## Fused attention
 
@@ -197,19 +211,19 @@ layout, best of 5):
 
 | Context | Unfused | Fused | Speedup |
 |--:|--:|--:|--:|
-| 128 | 15.0 µs | 6.7 µs | 2.2x |
-| 512 | 52.1 µs | 30.0 µs | 1.7x |
-| 2,048 | 228 µs | 91 µs | 2.5x |
-| 8,192 | 947 µs | 365 µs | 2.6x |
-| 32,768 | 6,448 µs | 2,487 µs | 2.6x |
+| 128 | 12.1 µs | 6.3 µs | 1.9x |
+| 512 | 47.7 µs | 24.8 µs | 1.9x |
+| 2,048 | 196 µs | 79 µs | 2.5x |
+| 8,192 | 783 µs | 325 µs | 2.4x |
+| 32,768 | 4,587 µs | 1,540 µs | 3.0x |
 
 End to end (`python bench/fused_attention.py`, 2,048-token prompt, 8 threads, 2 interleaved runs):
-prefill 10.9 s to 8.6 s and decode steps 60 ms to 47 ms, both 21% less. At 128 tokens the
-difference is lost in the noise, because attention is a small share of the step.
+prefill went from 7.67 s to 6.16 s (20% less) and decode steps from 46.3 ms to 41.1 ms (11% less).
 
 Writing the kernel took two attempts. The first, with one dot product per score, was only 1.3x to
-1.8x faster: each dot ends in a horizontal sum, and the 7 heads re-read every key from L1. Computing
-scores with the tile kernel made it 2.2x to 2.6x.
+1.8x faster: each dot ends in a horizontal sum, and the 7 heads re-read every key from L1. (That
+figure is historical: the first version is no longer in the repo.) Computing scores with the tile
+kernel made it 1.9x to 3.0x.
 
 ## HTTP server under load
 
@@ -219,15 +233,17 @@ measured by the client and include HTTP and JSON.
 
 | Concurrent clients | Output tok/s | TTFT p50 / p99 | Inter-token p50 / p99 | Errors |
 |--:|--:|--:|--:|--:|
-| 1 | 19.3 | 182 / 198 ms | 47 / 70 ms | 0 |
-| 4 | 59.5 | 531 / 639 ms | 56 / 195 ms | 0 |
-| 8 | 80.7 | 717 / 1,405 ms | 77 / 499 ms | 0 |
-| 16 | 98.9 | 1,117 / 2,658 ms | 123 / 549 ms | 0 |
+| 1 | 26.6 | 129 / 226 ms | 36 / 39 ms | 0 |
+| 4 | 84.8 | 426 / 432 ms | 41 / 48 ms | 0 |
+| 8 | 124.2 | 533 / 836 ms | 52 / 236 ms | 0 |
+| 16 | 146.9 | 710 / 1,777 ms | 84 / 340 ms | 0 |
 
-Throughput is below the `kiln bench` figures at the same batch size because new prompts keep
-arriving: each pass carries up to 128 prompt tokens alongside the decodes. That is also the source of
-the inter-token p99. A pass with a full prompt chunk takes about 0.5 s, and every stream in it waits.
-A smaller `step_tokens` would trade time to first token for steadier streams.
+Throughput is below the `kiln bench` figures at the same batch size (124 against 207 tok/s at 8)
+because new prompts keep arriving: each pass carries up to 128 prompt tokens alongside the decodes.
+That is the likely source of the inter-token p99 from 8 clients up. At kiln's measured 530 to 560
+tok/s prefill, a 128-token chunk alone takes about 0.23 to 0.24 s, close to the 236 ms p99 at 8
+clients, and every stream in that pass waits. A smaller `step_tokens` would trade time to first
+token for steadier streams.
 
 ## Speculative decoding
 
@@ -238,19 +254,25 @@ asserts.
 
 | Draft | Draft tokens accepted | Decode tok/s | vs no draft |
 |---|--:|--:|--:|
-| none | | 13.8 | 1.00x |
-| 0.5B int8, k = 2 | 67% | **15.5** | **1.12x** |
-| 0.5B int8, k = 4 | 55% | 13.4 | 0.97x |
-| 0.5B int8, k = 6 | 46% | 11.0 | 0.80x |
-| 0.5B int4, k = 4 | 58% | 14.7 | 1.06x |
+| none | | 15.6 | 1.00x |
+| 0.5B int8, k = 2 | 67% | **20.4** | **1.30x** |
+| 0.5B int8, k = 4 | 55% | 18.1 | 1.16x |
+| 0.5B int8, k = 6 | 46% | 15.4 | 0.99x |
+| 0.5B int4, k = 4 | 58% | **20.5** | **1.31x** |
 
-The gain is small, and the arithmetic predicts that. On this CPU decode time scales with weight
-bytes, so a 0.5B draft step costs about c = 0.36 of a 1.5B target step (26 ms against 72 ms). With
-per-token acceptance a, a round yields (1 - a^(k+1)) / (1 - a) tokens at a cost of k·c + 1 target
-steps: about 2.1 / 1.72 = 1.2x for k = 2 and a = 0.67. Longer drafts lose because acceptance falls
-while their cost rises linearly. Speculation pays when the draft is far cheaper than the target, for
-example 0.5B drafting for 7B (c below 0.1), which would not fit in this machine's free memory beside
-a desktop session. The int4 draft is cheaper but accepts fewer tokens, so it is not faster here.
+The best gain is 1.3x, and two configurations tie for it: the int8 draft at k = 2 and the cheaper
+int4 draft at k = 4. Longer int8 drafts lose ground, because acceptance falls while their cost
+rises linearly, and at k = 6 the gain is gone.
+
+A simple cost model gets the direction right but overestimates the size. The int8 0.5B model's
+batch-1 decode step takes 22.2 ms (`kiln-int8.json`) against 63.9 ms per target token here, so a
+draft step costs c = 0.35 of a target step; at int4 (18.2 ms) c = 0.28. A round that drafts k tokens
+and accepts a fraction f of them yields 1 + f·k tokens for k·c + 1 target steps. That predicts 1.38x,
+1.34x and 1.21x for the int8 draft at k = 2, 4 and 6, and 1.55x for int4 at k = 4, against 1.30x,
+1.16x, 0.99x and 1.31x measured. The error grows with k, so something that scales with k costs more
+than the model counts, such as the target's verification pass over k + 1 tokens. I have not
+measured which. Speculation pays most when the draft is far cheaper than the target, for example
+0.5B drafting for 7B (c below 0.1), which I have not tried on this 16 GB machine.
 
 ## Reproducing
 

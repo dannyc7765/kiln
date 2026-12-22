@@ -60,8 +60,8 @@ belongs to. Batching and paging build on this interface.
 A block holds K and V of 16 consecutive tokens for all layers (384 KiB for Qwen). One allocation then
 covers a step for the whole model and each sequence has a single block table. Attention iterates over
 contiguous runs, so the same code reads both layouts and the outputs are bit-identical. On a GPU,
-paging needs a special attention kernel; on a CPU, following one pointer per 16 tokens costs nothing
-measurable. Sixteen tokens wastes 2.5% of memory; eight would waste less but leaves less slack
+paging needs a special attention kernel; on a CPU, following one pointer per 16 tokens costs under
+1% (+0.6% per decode step, -0.4% on prefill). Sixteen tokens wastes 2.5% of memory; eight would waste less but leaves less slack
 when sequences grow, and preempted more often in the simulation.
 
 Blocks are reference counted with copy-on-write on the partly filled tail, so sequences can share a
@@ -95,7 +95,9 @@ stays a zero-copy mmap, and the peak memory figures are not inflated by a bf16 c
 converting.
 
 What it does not do, and the measured cost: llama.cpp also quantizes activations and uses integer
-dot products (`vpmaddubsw`), which makes its q4_0 1.5x faster at batch 1. That breaks the
+dot products (`vpmaddubsw`), which makes its q4_0 1.4x faster than kiln int4 at batch 1. At batch 8
+the two are level, and all of kiln's formats run at the same speed there, since they do the same f32
+arithmetic. That breaks the
 f32-arithmetic design, so it would be a separate kernel family. It is the next step for speed.
 
 ## Fused attention, aligned chunks
