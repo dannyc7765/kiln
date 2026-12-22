@@ -30,9 +30,12 @@ against the reference implementation.
 
 ## Quickstart
 
+Needs Python 3, CMake 3.20+ and Clang with C++20 support (the compiler CI and development use). The default
+build targets x86-64 CPUs with AVX2 and FMA; add `-DKILN_SCALAR=ON` to build the portable scalar kernels instead.
+
 ```sh
 python scripts/fetch_model.py                     # Qwen2.5-0.5B-Instruct, 1 GB
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ && cmake --build build -j  # Release by default
 ./build/kiln serve                                # OpenAI API on http://127.0.0.1:8000
 ```
 
@@ -41,8 +44,13 @@ curl -N http://127.0.0.1:8000/v1/chat/completions -d '{"messages":[{"role":"user
 ./build/kiln generate --chat --prompt "Why is the sky blue?"       # or straight from the CLI
 ```
 
-Any OpenAI client works by pointing `base_url` at `http://127.0.0.1:8000/v1`. On Windows,
-[scripts/env.sh](scripts/env.sh) sets up the LLVM-MinGW toolchain this was developed with.
+Any OpenAI client works by pointing `base_url` at `http://127.0.0.1:8000/v1`. On Windows, CMake's
+default generator needs MSVC, so add Ninja (`pip install cmake ninja` provides
+both build tools; [scripts/env.sh](scripts/env.sh) puts the winget LLVM-MinGW toolchain on PATH in Git Bash):
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ && cmake --build build
+```
 
 ## Demo
 
