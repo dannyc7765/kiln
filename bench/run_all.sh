@@ -5,7 +5,7 @@
 #   bench/run_all.sh --resume   continue from the step that failed, if HEAD has not moved
 #   bench/run_all.sh --list     print the steps
 #
-# About 20-25 minutes on the reference laptop. Close other programs and plug in: every step uses
+# About 35-40 minutes on the reference laptop. Close other programs and plug in: every step uses
 # all cores. The log and the resume state go to $KILN_BENCH_DIR (default ~/kiln-bench), outside
 # the repo. Results are written to bench/results/, docs/img/ and BENCHMARKS.md, ready to commit.
 set -uo pipefail
@@ -21,8 +21,11 @@ PORT="${KILN_BENCH_PORT:-8000}"
 OUTPUTS=(bench/results docs/img BENCHMARKS.md)
 
 STEPS=(build quantize-int8 quantize-int4 quantize-1.5b-int8
-       engine-kiln engine-llama.cpp engine-transformers engine-kiln-int8 engine-kiln-int4
-       engine-llama.cpp-q8_0 engine-llama.cpp-q4_0
+       engine-kiln engine-kiln-t16 engine-llama.cpp engine-llama.cpp-tb16
+       engine-transformers engine-transformers-t16 engine-transformers-eager
+       engine-transformers-eager-t16 engine-transformers-bf16
+       engine-kiln-int8 engine-kiln-int8-t16 engine-kiln-int4 engine-kiln-int4-t16
+       engine-llama.cpp-q8_0 engine-llama.cpp-q8_0-tb16 engine-llama.cpp-q4_0 engine-llama.cpp-q4_0-tb16
        kv-cache kv-memory paged-overhead scheduler perplexity attention fused-attention
        speculative loadtest charts)
 

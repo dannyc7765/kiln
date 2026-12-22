@@ -28,7 +28,8 @@ MODEL = "qwen2.5-0.5b"
 LLAMA = ROOT / "baselines" / "llama-b13581"
 GEN = 32
 REPEATS = 3
-THREADS = psutil.cpu_count(logical=False)
+THREADS = psutil.cpu_count(logical=False)  # one per physical core: 8 here
+ALL_THREADS = psutil.cpu_count(logical=True)  # every hardware thread: 16 here, the "16" variants
 # Paths that benchmark runs write. Keep in step with OUTPUTS in bench/run_all.sh.
 OUTPUTS = ("bench/results", "docs/img", "BENCHMARKS.md")
 # (batch, prompt tokens). Memory only grows down the list, so that the transformers run, which
@@ -80,19 +81,19 @@ def summarize(batch, prompt, prefills, steps, decode_rates, peak) -> dict:
     return row
 
 
-def bench_kiln(*flags):
+def bench_kiln(*flags, threads=THREADS):
     exe = next(p for p in (ROOT / "build/kiln.exe", ROOT / "build/kiln") if p.exists())
     for batch, prompt in GRID:
         out, peak = run([exe, "bench", "--model", ROOT / "models" / MODEL, "--batch", batch,
                          "--prompt-len", prompt, "--n", GEN + 1, "--repeat", REPEATS,
-                         "--threads", THREADS, *flags])
+                         "--threads", threads, *flags])
         runs = [json.loads(line) for line in out.splitlines()]
         yield summarize(batch, prompt, [r["prefill_s"] for r in runs],
                         [s for r in runs for s in r["steps_s"]],
                         [batch * GEN / sum(r["steps_s"]) for r in runs], peak)
 
 
-def bench_llama(quant="fp16"):
+def bench_llama(quant="fp16", threads_batch=THREADS):
     exe = next(p for p in (LLAMA / "llama-batched-bench.exe", LLAMA / "llama-batched-bench")
                if p.exists())
     for batch, prompt in GRID:
@@ -100,20 +101,20 @@ def bench_llama(quant="fp16"):
         out, peak = run([exe, "-m", ROOT / "baselines" / f"{MODEL}-{quant}.gguf",
                          "-c", batch * (prompt + GEN), "-b", 2048, "-ub", 512, "-npp", prompt,
                          "-ntg", GEN, "-npl", ",".join([str(batch)] * REPEATS), "-t", THREADS,
-                         "-tb", THREADS, "--output-format", "jsonl"])
+                         "-tb", threads_batch, "--output-format", "jsonl"])
         runs = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
         assert len(runs) == REPEATS and all(r["pl"] == batch for r in runs), out
         yield summarize(batch, prompt, [r["t_pp"] for r in runs], None,
                         [batch * GEN / r["t_tg"] for r in runs], peak)
 
 
-def bench_transformers():
+def bench_transformers(dtype="float32", attn="sdpa", threads=THREADS):
     import torch
     from transformers import AutoModelForCausalLM
 
-    torch.set_num_threads(THREADS)
-    model = AutoModelForCausalLM.from_pretrained(ROOT / "models" / MODEL,
-                                                 dtype=torch.float32).eval()
+    torch.set_num_threads(threads)
+    model = AutoModelForCausalLM.from_pretrained(ROOT / "models" / MODEL, dtype=getattr(torch, dtype),
+                                                 attn_implementation=attn).eval()
     with torch.inference_mode():
         model(torch.arange(1000, 1032)[None])  # warm up
         for batch, prompt in GRID:
@@ -152,14 +153,37 @@ def source_commit() -> str:
     return git("rev-parse", "--short", pinned) + ("-dirty" if dirty else "")
 
 
+# Each engine runs in every configuration it supports that could be its fastest on this machine
+# (see BENCHMARKS.md). kiln has one thread count for prefill and decode; llama.cpp has separate
+# ones (-t decode, -tb prefill); transformers has one, plus a dtype and an attention kernel.
+# name: (function, description, settings recorded in the result)
+KILN_INT4 = "int4 weights; output layer and down_proj int8"
 ENGINES = {
-    "kiln": (bench_kiln, "bf16 weights, f32 arithmetic"),
-    "llama.cpp": (bench_llama, "f16 GGUF, build b13581"),
-    "kiln-int8": (lambda: bench_kiln("--quant", "int8"), "int8 weights, f32 arithmetic"),
-    "kiln-int4": (lambda: bench_kiln("--quant", "int4"), "int4 weights; output layer and down_proj int8"),
-    "llama.cpp-q8_0": (lambda: bench_llama("q8_0"), "q8_0 GGUF, build b13581"),
-    "llama.cpp-q4_0": (lambda: bench_llama("q4_0"), "q4_0 GGUF, build b13581"),
-    "transformers": (bench_transformers, "f32, PyTorch CPU"),
+    "kiln": (bench_kiln, "bf16 weights, f32 arithmetic", {"threads": THREADS}),
+    "kiln-t16": (lambda: bench_kiln(threads=ALL_THREADS), "bf16 weights, f32 arithmetic",
+                 {"threads": ALL_THREADS}),
+    "kiln-int8": (lambda: bench_kiln("--quant", "int8"), "int8 weights, f32 arithmetic",
+                  {"threads": THREADS}),
+    "kiln-int8-t16": (lambda: bench_kiln("--quant", "int8", threads=ALL_THREADS),
+                      "int8 weights, f32 arithmetic", {"threads": ALL_THREADS}),
+    "kiln-int4": (lambda: bench_kiln("--quant", "int4"), KILN_INT4, {"threads": THREADS}),
+    "kiln-int4-t16": (lambda: bench_kiln("--quant", "int4", threads=ALL_THREADS), KILN_INT4,
+                      {"threads": ALL_THREADS}),
+    **{f"llama.cpp{suffix}{tb_name}": (
+        (lambda q=quant, tb=tb: bench_llama(q, tb)), f"{label} GGUF, build b13581",
+        {"threads": THREADS, "threads_batch": tb})
+       for suffix, quant, label in [("", "fp16", "f16"), ("-q8_0", "q8_0", "q8_0"),
+                                    ("-q4_0", "q4_0", "q4_0")]
+       for tb_name, tb in [("", THREADS), ("-tb16", ALL_THREADS)]},
+    **{name: ((lambda d=dtype, a=attn, t=threads: bench_transformers(d, a, t)),
+              f"{dtype.replace('float32', 'f32').replace('bfloat16', 'bf16')}, {attn} attention, "
+              "PyTorch CPU", {"threads": threads, "dtype": dtype, "attention": attn})
+       for name, dtype, attn, threads in [
+           ("transformers", "float32", "sdpa", THREADS),
+           ("transformers-t16", "float32", "sdpa", ALL_THREADS),
+           ("transformers-eager", "float32", "eager", THREADS),
+           ("transformers-eager-t16", "float32", "eager", ALL_THREADS),
+           ("transformers-bf16", "bfloat16", "sdpa", THREADS)]},
 }
 
 
@@ -168,9 +192,9 @@ def main() -> None:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("engine", choices=ENGINES)
     name = ap.parse_args().engine
-    fn, config = ENGINES[name]
+    fn, config, settings = ENGINES[name]
     env = {
-        "cpu": platform.processor(), "os": platform.platform(), "threads": THREADS,
+        "cpu": platform.processor(), "os": platform.platform(),
         "ram_free_mb_at_start": psutil.virtual_memory().available // 10**6,
         "cpu_busy_percent_at_start": psutil.cpu_percent(interval=2),
         "commit": source_commit(),
@@ -185,7 +209,8 @@ def main() -> None:
               f"{r['prefill_tok_s']:5.0f} tok/s, decode {r['decode_tok_s']:6.1f} tok/s, "
               f"peak {r['peak_mb']:5.0f} MB{tail}", flush=True)
     out = ROOT / "bench" / "results" / f"{name}.json"
-    out.write_text(json.dumps({"engine": name, "config": config, "model": MODEL, "gen": GEN,
+    out.write_text(json.dumps({"engine": name, "config": config, "settings": settings,
+                               "model": MODEL, "gen": GEN,
                                "repeats": REPEATS, "env": env, "rows": rows}, indent=1) + "\n",
                    newline="\n")
 
