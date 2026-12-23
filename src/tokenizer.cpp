@@ -174,7 +174,7 @@ void Tokenizer::encode_text(std::string_view text, std::vector<int>& out) const 
   run_regex(b, s.size());
 }
 
-// Hand-written matcher for the two split regexes. Returns the end of the match at i;
+// Custom matcher for the two split regexes. Returns the end of the match at i;
 // alternatives are tried in the order the pattern lists them.
 size_t Tokenizer::match(const std::vector<uint32_t>& s, size_t i, size_t end) const {
   const bool qwen = split_ == Split::Qwen;
