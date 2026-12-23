@@ -104,3 +104,5 @@ transformers comparison with SmolLM2-135M on every push.
 - [DECISIONS.md](DECISIONS.md): the reasoning behind the design
 
 Models: Qwen2.5 and SmolLM2 (Apache 2.0). The engine is MIT licensed ([LICENSE](LICENSE)).
+
+Built with Claude Code.

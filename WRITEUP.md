@@ -35,8 +35,8 @@ The reference is Hugging Face transformers in f32, driven by a plain argmax loop
 `generate()`, because Qwen's `generation_config.json` enables a repetition penalty that would quietly
 change the reference. Over five prompts, including code, CJK text and a 200-token passage, kiln's
 logits differ from the reference by at most 2e-4, against a logit standard deviation of about 3.
-Its 64 greedy tokens per prompt match exactly. The tokenizer, a byte-level BPE with the two
-pre-tokenizer regexes implemented by hand and NFC normalization from generated Unicode tables, agrees
+Its 64 greedy tokens per prompt match exactly. The tokenizer, a byte-level BPE with a custom
+matcher for the two pre-tokenizer regexes and NFC normalization from generated Unicode tables, agrees
 with the `tokenizers` library on 5,000 fuzzed strings per model.
 
 Two details are easy to get wrong. Hugging Face's RoPE rotates dimension *i* with
